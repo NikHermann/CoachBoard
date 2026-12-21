@@ -123,7 +123,7 @@ test("sicherer Website-Modus besitzt keine administrative Callable-Anbindung", a
   );
   assert.match(
     main,
-    /userManagementNav\?\.classList\.toggle\("is-hidden", !isAdmin \|\| isSecureAuthMode\)/
+    /userManagementNav\?\.classList\.toggle\("is-hidden", !isAdmin\)/
   );
   assert.match(main, /if \(!isSecureAuthMode[\s\S]*?state\.activeView = "user-management"/);
 });
@@ -142,12 +142,13 @@ test("Produktive Selbstregistrierung erstellt ausschließlich ein eigenes Spiele
     /export async function registerPlayerAccount[\s\S]*?\r?\n}\r?\n\r?\n\/\/ Logout/
   )?.[0] || "";
   assert.notEqual(registrationImplementation, "");
-  assert.doesNotMatch(registrationImplementation, /sendEmailVerification/);
+  assert.match(registrationImplementation, /sendEmailVerification/);
   assert.doesNotMatch(registrationImplementation, /deleteUser/);
   assert.match(registrationImplementation, /role: "spieler"/);
   assert.match(registrationImplementation, /setDoc\(profileRef/);
   assert.match(main, /registerWithProfile/);
   assert.match(main, /registerPlayerAccount\(username, email, password, "TSV Ottensheim"\)/);
   assert.doesNotMatch(main, /registerPlayerAccount\([^)]*(trainer|admin)/);
-  assert.match(html, /Es wird keine Bestätigungs-E-Mail versendet/);
+  assert.match(html, /Bestätigungs-E-Mail/);
+  assert.match(html, /id="verification-resend-btn"/);
 });

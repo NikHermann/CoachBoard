@@ -36,6 +36,10 @@ export function getLoginErrorMessage(error) {
       return "Für diese E-Mail-Adresse besteht bereits ein Konto.";
     case "auth/weak-password":
       return "Das Passwort erfüllt die Firebase-Sicherheitsanforderungen nicht.";
+    case "email-not-verified":
+      return "Bitte bestätige zuerst deine E-Mail-Adresse über den zugesendeten Link.";
+    case "auth/email-already-verified":
+      return "Die E-Mail-Adresse ist bereits bestätigt. Du kannst dich anmelden.";
     default:
       return "Die Anmeldung ist wegen eines unerwarteten Firebase-Fehlers fehlgeschlagen.";
   }
@@ -160,6 +164,7 @@ export function createSecureAuthFlow(dependencies) {
     observeAuthState,
     logoutFromAuth,
     validateAuthSession = async () => true,
+    validateEmailVerification = async () => true,
     readTokenClaims,
     readProfile,
     onStateChange = () => {}
@@ -171,7 +176,8 @@ export function createSecureAuthFlow(dependencies) {
     logoutFromAuth,
     readTokenClaims,
     readProfile,
-    validateAuthSession
+    validateAuthSession,
+    validateEmailVerification
   })) {
     if (typeof dependency !== "function") {
       throw new TypeError(`Fehlende Auth-Abhängigkeit: ${name}`);
@@ -214,6 +220,13 @@ export function createSecureAuthFlow(dependencies) {
     publish({ status: "loading-profile", user, profile: null, role: null, error: null });
 
     try {
+      if (!await validateEmailVerification(user)) {
+        throw new SecureAuthError(
+          "email-not-verified",
+          "Bitte bestätige zuerst deine E-Mail-Adresse über den zugesendeten Link.",
+          { phase: "email-verification-check" }
+        );
+      }
       const claims = await readTokenClaims(user, forceRefresh);
       const resolution = getProfileResolution(user, claims, claimProfileIds.get(user.uid));
       if (resolution.claimPresent) {
@@ -367,15 +380,10 @@ export function createSecureAuthFlow(dependencies) {
           throw new SecureAuthError("registration-user-missing", "Das neue Auth-Konto ist nicht verfügbar.");
         }
 
-        observedUid = user.uid;
-        await handleAuthState(user, true);
         registrationInProgress = false;
-        if (state.status !== "authenticated") {
-          throw state.error || new SecureAuthError(
-            "registration-profile-load-failed",
-            "Das Spielerprofil konnte nach der Registrierung nicht geladen werden."
-          );
-        }
+        manualLoginRequested = false;
+        await logoutFromAuth().catch(() => {});
+        publish({ status: "signed-out", user: null, profile: null, role: null, error: null });
         return registration;
       } catch (error) {
         registrationInProgress = false;

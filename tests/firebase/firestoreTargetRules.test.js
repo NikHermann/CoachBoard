@@ -26,6 +26,11 @@ let restoreNetwork;
 before(async () => {
   restoreNetwork = installLocalNetworkGuard();
   harness = await createFirebaseTestHarness("target-rules", "firestore.target.rules");
+  const authenticatedContext = harness.testEnv.authenticatedContext.bind(harness.testEnv);
+  harness.testEnv.authenticatedContext = (uid, claims = {}) => authenticatedContext(uid, {
+    email_verified: true,
+    ...claims
+  });
 });
 
 beforeEach(async () => {
@@ -224,6 +229,40 @@ test("Authentifizierte Rollen dürfen Trainings lesen", async () => {
   await assertSucceeds(getDocs(collection(playerDb, "trainings")));
   await assertSucceeds(getDocs(collection(trainerDb, "trainings")));
   await assertSucceeds(getDocs(collection(adminDb, "trainings")));
+});
+
+test("Unbestätigte Konten dürfen weder Trainings noch Übungen lesen oder schreiben", async () => {
+  const db = harness.testEnv.authenticatedContext("unverified-user", {
+    email: "unverified@example.invalid",
+    email_verified: false,
+    role: "admin"
+  }).firestore();
+  await assertFails(getDocs(collection(db, "trainings")));
+  await assertFails(getDocs(collection(db, "exercises")));
+  await assertFails(setDoc(doc(db, "trainings", "unverified-training"), {
+    created_by_auth_uid: "unverified-user",
+    created_by_user_id: "unverified-user"
+  }));
+  await assertFails(setDoc(doc(db, "exercises", "unverified-exercise"), { title: "Denied" }));
+});
+
+test("Unbestätigte Selbstregistrierung darf nur das eigene Spielerprofil fortsetzen", async () => {
+  const uid = "unverified-registration";
+  const email = "unverified.registration@example.invalid";
+  const db = harness.testEnv.authenticatedContext(uid, {
+    email,
+    email_verified: false
+  }).firestore();
+  await assertSucceeds(setDoc(doc(db, "users", uid), {
+    uid,
+    email,
+    username: "unverified-registration",
+    club: "TSV Ottensheim",
+    role: "spieler"
+  }));
+  await assertSucceeds(getDoc(doc(db, "users", uid)));
+  await assertFails(updateDoc(doc(db, "users", uid), { role: "trainer" }));
+  await assertFails(getDocs(collection(db, "trainings")));
 });
 
 test("Bibliothek und vollstÃ¤ndiger Trainings-Lebenszyklus funktionieren mit Zielregeln", async () => {

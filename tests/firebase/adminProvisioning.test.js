@@ -2,8 +2,10 @@ import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import {
+  applyActionCode,
   createUserWithEmailAndPassword,
   getIdTokenResult,
+  sendEmailVerification,
   signInWithEmailAndPassword,
   signOut
 } from "firebase/auth";
@@ -11,6 +13,7 @@ import { doc, getDoc } from "firebase/firestore";
 import { installLocalNetworkGuard } from "./emulatorSafety.js";
 import {
   createFirebaseTestHarness,
+  getLatestEmailVerificationCode,
   resetSyntheticState
 } from "./testFirebase.js";
 
@@ -111,12 +114,15 @@ test("berechtigter Administrator erstellt deaktiviert-gesichert ein vollständig
   assert.equal(Object.hasOwn(profile.data(), "password"), false);
 });
 
-test("Selbstregistrierung wird ohne E-Mail-Verifikation erst nach bestätigter Spark-Admin-Freigabe nutzbar", async () => {
+test("Trainerfreigabe bleibt erst nach echter Firebase-E-Mail-Bestätigung nutzbar", async () => {
   const registration = await createUserWithEmailAndPassword(
     harness.auth,
     "pending.registration@example.invalid",
     SYNTHETIC_PASSWORD
   );
+  await sendEmailVerification(registration.user);
+  const verificationCode = await getLatestEmailVerificationCode("pending.registration@example.invalid");
+  await applyActionCode(harness.auth, verificationCode);
   const pending = await adminSdk.auth.getUser(registration.user.uid);
   await signOut(harness.auth);
 
@@ -140,7 +146,7 @@ test("Selbstregistrierung wird ohne E-Mail-Verifikation erst nach bestätigter S
 
   assert.equal(approved.role, "trainer");
   const approvedAuthUser = await adminSdk.auth.getUser(pending.uid);
-  assert.equal(approvedAuthUser.emailVerified, false);
+  assert.equal(approvedAuthUser.emailVerified, true);
   assert.deepEqual(approvedAuthUser.customClaims, { role: "trainer" });
   const profile = await adminSdk.firestore.collection("users").doc(pending.uid).get();
   assert.equal(profile.data().uid, pending.uid);

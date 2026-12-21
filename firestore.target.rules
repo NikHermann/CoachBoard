@@ -8,8 +8,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasVerifiedEmail() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
     function hasRole(role) {
-      return signedIn() && request.auth.token.get("role", "") == role;
+      return hasVerifiedEmail() && request.auth.token.get("role", "") == role;
     }
 
     function isAdmin() {
@@ -35,9 +39,16 @@ service cloud.firestore {
     }
 
     function ownsProfile(userId) {
-      return signedIn()
+      return hasVerifiedEmail()
         && "uid" in resource.data
         && request.auth.uid == resource.data.uid;
+    }
+
+    function ownsUnverifiedRegistrationProfile(userId) {
+      return isClaimlessSelfRegistration(userId)
+        && "uid" in resource.data
+        && request.auth.uid == resource.data.uid
+        && hasNoStoredPassword(resource.data);
     }
 
     function validEditableProfileFields() {
@@ -96,6 +107,7 @@ service cloud.firestore {
       // Legacy-Dokumente mit Passwortfeld bleiben auch für den Besitzer gesperrt.
       allow get: if (isClaimlessSelfRegistration(userId)
           && !exists(/databases/$(database)/documents/users/$(userId)))
+        || ownsUnverifiedRegistrationProfile(userId)
         || (hasNoStoredPassword(resource.data) && ownsProfile(userId));
       // Collection-Queries können Felder nicht redigieren. Bis alle Legacy-
       // Passwortfelder entfernt sind, erfolgt Admin-Auflistung nur serverseitig.
@@ -109,7 +121,7 @@ service cloud.firestore {
     }
 
     match /trainings/{trainingId} {
-      allow read: if signedIn();
+      allow read: if hasVerifiedEmail();
       allow create: if canCreateTraining()
         && request.resource.data.created_by_auth_uid == request.auth.uid
         && request.resource.data.created_by_user_id == authProfileId()
@@ -141,7 +153,7 @@ service cloud.firestore {
     }
 
     match /exercises/{exerciseId} {
-      allow read: if signedIn();
+      allow read: if hasVerifiedEmail();
       allow write: if isAdmin() || isTrainer();
     }
 

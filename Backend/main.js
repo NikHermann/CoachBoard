@@ -12,7 +12,12 @@ import {
   getSafeProfileDiagnostic,
   getSessionErrorMessage
 } from "./secureAuthFlow.js";
-import { changeOwnPassword, registerPlayerAccount, sendResetMailToEmail } from "./authService.js";
+import {
+  changeOwnPassword,
+  registerPlayerAccount,
+  resendVerificationEmail,
+  sendResetMailToEmail
+} from "./authService.js";
 import { isLocalAuthTestMode } from "./localAuthTestMode.js";
 import { isProductionAuthMode } from "./productionAuthMode.js";
 import { isValidAvatarData, prepareAvatarData } from "./avatarUtils.js";
@@ -23,6 +28,7 @@ const STORAGE_KEY = "coachboardCurrentUserId";
 let initialDataLoadPromise = null;
 let loginInProgress = false;
 let passwordResetInProgress = false;
+let verificationResendInProgress = false;
 let registrationInProgress = false;
 let secureAuthFlow = null;
 let secureSessionCheckInProgress = null;
@@ -230,6 +236,7 @@ const loginAuthNote = document.getElementById("login-auth-note");
 const registerTab = document.getElementById("register-tab");
 const backToLoginBtn = document.getElementById("back-to-login-btn");
 const passwordResetBtn = document.getElementById("password-reset-btn");
+const verificationResendBtn = document.getElementById("verification-resend-btn");
 
 const pageTitle = document.getElementById("page-title");
 
@@ -2676,6 +2683,7 @@ async function handleSecureAuthState(authState) {
 function activateSecureAuthMode() {
   registerTab?.classList.remove("is-hidden");
   passwordResetBtn?.classList.remove("is-hidden");
+  verificationResendBtn?.classList.remove("is-hidden");
   loginIdentifierLabel.textContent = "E-Mail-Adresse";
   loginUsername.type = "email";
   loginUsername.placeholder = "E-Mail-Adresse eingeben";
@@ -2926,6 +2934,40 @@ function bindEvents() {
     }
   });
 
+  verificationResendBtn?.addEventListener("click", async () => {
+    if (!isSecureAuthMode || verificationResendInProgress) return;
+
+    const email = String(loginUsername.value || "").trim().toLowerCase();
+    const password = String(loginPassword.value || "");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) {
+      alert("Bitte gib zuerst E-Mail-Adresse und Passwort des unbestätigten Kontos ein.");
+      return;
+    }
+
+    const cooldownKey = "coachboardVerificationResendAt";
+    const lastSentAt = Number(localStorage.getItem(cooldownKey) || 0);
+    const remainingSeconds = Math.ceil((60000 - (Date.now() - lastSentAt)) / 1000);
+    if (remainingSeconds > 0) {
+      alert(`Bitte warte noch ${remainingSeconds} Sekunden, bevor du die E-Mail erneut anforderst.`);
+      return;
+    }
+
+    verificationResendInProgress = true;
+    verificationResendBtn.disabled = true;
+    try {
+      await resendVerificationEmail(email, password);
+      localStorage.setItem(cooldownKey, String(Date.now()));
+      alert("Bestätigungs-E-Mail wurde erneut gesendet. Bitte prüfe auch deinen Spam-Ordner.");
+    } catch (error) {
+      const diagnostic = getSafeAuthDiagnostic(error, "verification-resend");
+      console.warn("CoachBoard Verifizierungsdiagnose:", diagnostic);
+      alert(`${getLoginErrorMessage(error)}\nDiagnose: ${diagnostic.phase}: ${diagnostic.code}`);
+    } finally {
+      verificationResendInProgress = false;
+      verificationResendBtn.disabled = false;
+    }
+  });
+
   registerForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
@@ -2966,9 +3008,9 @@ function bindEvents() {
         );
         registerForm.reset();
         setAuthTab("login");
-        state.activeView = "library";
-        state.currentPage = 1;
-        updateBrowserUrl(true);
+        loginUsername.value = email;
+        loginPassword.value = "";
+        alert("Registrierung erfolgreich! Bitte bestätige deine E-Mail-Adresse über den zugesendeten Link.");
       } catch (error) {
         const diagnostic = getSafeAuthDiagnostic(error, "registration");
         console.warn("CoachBoard Registrierungsdiagnose:", diagnostic);

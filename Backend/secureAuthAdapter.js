@@ -2,7 +2,7 @@
 import { getIdTokenResult } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { db, firebaseConfig } from "./firebase.js";
-import { login, logout, observeAuth, validateCurrentSession } from "./authService.js";
+import { login, logout, observeAuth, validateCurrentSession, validateVerifiedEmail } from "./authService.js";
 import { createSecureAuthFlow, SecureAuthError } from "./secureAuthFlow.js";
 
 export async function readTokenClaims(
@@ -84,6 +84,7 @@ export function createSecureAuthAdapter(onStateChange) {
     observeAuthState: observeAuth,
     logoutFromAuth: logout,
     validateAuthSession: validateCurrentSession,
+    validateEmailVerification: validateVerifiedEmail,
     readTokenClaims,
     readProfile,
     onStateChange

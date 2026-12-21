@@ -47,6 +47,22 @@ export async function validateCurrentSession() {
   }
 }
 
+export async function validateVerifiedEmail(user = auth.currentUser) {
+  if (!user) {
+    throw Object.assign(new Error("Keine aktive Firebase-Sitzung."), {
+      code: "auth/no-current-user"
+    });
+  }
+
+  try {
+    await reload(user);
+    const token = await getIdTokenResult(user, true);
+    return user.emailVerified === true && token.claims?.email_verified === true;
+  } catch (error) {
+    throw markFirebasePhase(error, "email-verification-check");
+  }
+}
+
 function markFirebasePhase(error, phase) {
   if (error && typeof error === "object") {
     try {
@@ -108,6 +124,13 @@ export async function registerPlayerAccount(username, email, password, club = "T
       });
     }
 
+    await reload(user);
+    if (user.emailVerified) {
+      throw Object.assign(new Error("Dieses Konto ist bereits bestätigt. Bitte melde dich an."), {
+        code: "auth/email-already-verified"
+      });
+    }
+
     await updateProfile(user, { displayName: username });
     const profileRef = doc(db, "users", user.uid);
     const existing = await getDoc(profileRef);
@@ -130,9 +153,36 @@ export async function registerPlayerAccount(username, email, password, club = "T
       });
     }
 
-    return Object.freeze({ uid: user.uid, user, role: "spieler" });
+    await sendEmailVerification(user);
+
+    return Object.freeze({ uid: user.uid, user, role: "spieler", verificationRequired: true });
   } catch (error) {
     throw markFirebasePhase(error, "registration");
+  }
+}
+
+export async function resendVerificationEmail(email, password) {
+  const appName = `verification-resend-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const secondaryApp = initializeApp(firebaseConfig, appName);
+  const secondaryAuth = getAuth(secondaryApp);
+  if (isLocalAuthTestMode) {
+    connectAuthEmulator(secondaryAuth, `http://${LOCAL_AUTH_HOST}:${LOCAL_AUTH_PORT}`, { disableWarnings: true });
+  }
+
+  try {
+    const credential = await signInWithEmailAndPassword(secondaryAuth, email, password);
+    await reload(credential.user);
+    if (credential.user.emailVerified) {
+      throw Object.assign(new Error("Die E-Mail-Adresse ist bereits bestätigt. Du kannst dich anmelden."), {
+        code: "auth/email-already-verified"
+      });
+    }
+    await sendEmailVerification(credential.user);
+  } catch (error) {
+    throw markFirebasePhase(error, "verification-resend");
+  } finally {
+    await signOut(secondaryAuth).catch(() => {});
+    await deleteApp(secondaryApp).catch(() => {});
   }
 }
 
