@@ -1,6 +1,7 @@
 import { initializeApp } from "firebase/app";
 import { connectFirestoreEmulator, getFirestore } from "firebase/firestore";
-import { connectAuthEmulator, getAuth } from "firebase/auth";
+import { connectAuthEmulator, initializeAuth, inMemoryPersistence } from "firebase/auth";
+import { isProductionAuthMode } from "./productionAuthMode.js";
 import {
   assertLocalFirebaseSafety,
   isLocalAuthTestMode,
@@ -19,7 +20,7 @@ function blockUnsafeLocalFirebaseInitialization(error) {
     message.style.cssText = "max-width:42rem;margin:4rem auto;padding:2rem;font:1rem/1.5 system-ui,sans-serif;";
 
     const heading = document.createElement("h1");
-    heading.textContent = "Lokaler Firebase-Zugriff blockiert";
+    heading.textContent = "Firebase-Zugriff blockiert";
     const description = document.createElement("p");
     description.textContent = error.message;
 
@@ -32,6 +33,9 @@ function blockUnsafeLocalFirebaseInitialization(error) {
 
 try {
   assertLocalFirebaseSafety();
+  if (globalThis.location && !isProductionAuthMode && !isLocalAuthTestMode) {
+    throw new Error("Diese Domain ist für CoachBoard nicht freigegeben. Firebase-Zugriffe wurden blockiert.");
+  }
 } catch (error) {
   blockUnsafeLocalFirebaseInitialization(error);
 }
@@ -53,14 +57,23 @@ const localFirebaseConfig = {
   appId: "synthetic-emulator-app"
 };
 
-const firebaseConfig = isLocalAuthTestMode ? localFirebaseConfig : productionFirebaseConfig;
+// Auch isolierte Tests ohne Browser-URL dürfen nie auf Produktion zurückfallen.
+const useEmulators = !isProductionAuthMode;
+const firebaseConfig = useEmulators ? localFirebaseConfig : productionFirebaseConfig;
+
+export function createAppAuth(app) {
+  const instance = initializeAuth(app, { persistence: inMemoryPersistence });
+  instance.languageCode = "de";
+  if (useEmulators) {
+    connectAuthEmulator(instance, `http://${LOCAL_AUTH_HOST}:${LOCAL_AUTH_PORT}`, { disableWarnings: true });
+  }
+  return instance;
+}
 
 const app = initializeApp(firebaseConfig);
+const auth = createAppAuth(app);
 const db = getFirestore(app);
-const auth = getAuth(app);
-
-if (isLocalAuthTestMode) {
-  connectAuthEmulator(auth, `http://${LOCAL_AUTH_HOST}:${LOCAL_AUTH_PORT}`, { disableWarnings: true });
+if (useEmulators) {
   connectFirestoreEmulator(db, LOCAL_FIRESTORE_HOST, LOCAL_FIRESTORE_PORT);
 }
 

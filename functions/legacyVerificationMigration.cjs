@@ -1,12 +1,31 @@
 "use strict";
 
 const { createHash } = require("node:crypto");
+const { isDeepStrictEqual } = require("node:util");
 
-const ALLOWED_ROLES = new Set(["spieler", "trainer", "admin"]);
-const PLAN_SCHEMA_VERSION = 1;
+const PRODUCTION_PROJECT = "coachboarddb";
+const DEMO_PROJECT = "demo-coachboard-auth";
+const PRODUCTION_CUTOFF = "2026-12-21T00:00:00.000Z";
+const COUNT = 9;
+const PLAN_SCHEMA_VERSION = 3;
+// Dieser Wert bindet den vollständigen geprüften Plan, einschließlich aller neun
+// UIDs, der Kontenidentitäten, des Stichtags und der bisherigen Claims.
+const PRODUCTION_PLAN_SHA256 = "4fca1ac8e645464274a976ae3b903971073bab2a6624d84c22ec98b946f8f18c";
 
-function cleanString(value) {
-  return typeof value === "string" ? value.trim() : "";
+function fingerprint(data) {
+  return createHash("sha256").update(JSON.stringify(data)).digest("hex");
+}
+
+function requireCutoff(value) {
+  const instant = Date.parse(value);
+  if (!Number.isFinite(instant) || instant > Date.now() || new Date(instant).toISOString() !== value) {
+    throw new Error("Ein gültiger UTC-Stichtag in der Vergangenheit ist erforderlich.");
+  }
+  return instant;
+}
+
+function accountFingerprint(user) {
+  return fingerprint([user.uid, user.metadata?.creationTime, user.email]);
 }
 
 function canonicalize(value) {
@@ -16,180 +35,144 @@ function canonicalize(value) {
 }
 
 function claimsFingerprint(claims = {}) {
-  const withoutLegacyProtection = { ...claims };
-  delete withoutLegacyProtection.legacy_verified;
-  return createHash("sha256")
-    .update(JSON.stringify(canonicalize(withoutLegacyProtection)))
-    .digest("hex");
+  const previous = { ...claims };
+  delete previous.legacy_verified;
+  return fingerprint(canonicalize(previous));
 }
 
-function classifyLegacyAccounts({ authUsers, profiles }) {
-  const profilesByUid = new Map();
-  for (const profile of profiles) {
-    const uid = cleanString(profile.uid);
-    if (!uid) continue;
-    const current = profilesByUid.get(uid) || [];
-    current.push(profile);
-    profilesByUid.set(uid, current);
+function validatePlan(plan, projectId) {
+  if (![DEMO_PROJECT, PRODUCTION_PROJECT].includes(projectId)
+      || plan?.projectId !== projectId || plan?.schemaVersion !== PLAN_SCHEMA_VERSION
+      || !Array.isArray(plan.entries) || plan.entries.length !== COUNT) {
+    throw new Error("Der Plan muss genau neun Einträge für das freigegebene Projekt enthalten.");
   }
-
-  const eligible = [];
-  const manualReview = [];
-  let alreadyEmailVerified = 0;
-  let alreadyLegacyProtected = 0;
-
-  for (const user of authUsers) {
-    if (user.emailVerified === true) {
-      alreadyEmailVerified += 1;
-      continue;
-    }
-    if (user.customClaims?.legacy_verified === true) {
-      alreadyLegacyProtected += 1;
-      continue;
-    }
-
-    const reasons = [];
-    const candidates = profilesByUid.get(user.uid) || [];
-    const claimedProfileId = cleanString(user.customClaims?.profile_id);
-    const mappedProfiles = candidates.filter((profile) =>
-      profile.id === user.uid || (claimedProfileId && profile.id === claimedProfileId)
-    );
-
-    if (user.disabled) reasons.push("account-disabled");
-    if (mappedProfiles.length !== 1 || candidates.length !== 1) reasons.push("profile-mapping-not-unique");
-    const profile = mappedProfiles.length === 1 && candidates.length === 1 ? mappedProfiles[0] : null;
-    if (claimedProfileId && profile?.id !== claimedProfileId) reasons.push("profile-claim-mismatch");
-    if (profile?.id !== user.uid && !claimedProfileId) reasons.push("missing-profile-id-claim");
-    if (profile?.hasPassword === true) reasons.push("legacy-password-field");
-
-    const profileRole = cleanString(profile?.role).toLowerCase();
-    const claimRole = cleanString(user.customClaims?.role).toLowerCase();
-    if (!ALLOWED_ROLES.has(profileRole)) reasons.push("invalid-profile-role");
-    if (profileRole === "spieler") {
-      if (claimRole && claimRole !== "spieler") reasons.push("role-mismatch");
-    } else if (profileRole && claimRole !== profileRole) {
-      reasons.push("role-mismatch");
-    }
-
-    if (reasons.length > 0) {
-      manualReview.push({ uid: user.uid, reasons: [...new Set(reasons)] });
-      continue;
-    }
-
-    eligible.push({
-      uid: user.uid,
-      profileId: profile.id,
-      claimsFingerprint: claimsFingerprint(user.customClaims)
-    });
-  }
-
-  return Object.freeze({
-    eligible,
-    manualReview,
-    summary: Object.freeze({
-      authAccounts: authUsers.length,
-      uniquelyAssignableForLegacyProtection: eligible.length,
-      manualReviewRequired: manualReview.length,
-      alreadyEmailVerified,
-      alreadyLegacyProtected
-    })
-  });
-}
-
-async function collectLegacyMigrationSnapshot({ auth, firestore }) {
-  const authUsers = [];
-  let pageToken;
-  do {
-    const page = await auth.listUsers(1000, pageToken);
-    for (const user of page.users) {
-      authUsers.push({
-        uid: user.uid,
-        disabled: Boolean(user.disabled),
-        emailVerified: Boolean(user.emailVerified),
-        customClaims: { ...(user.customClaims || {}) }
-      });
-    }
-    pageToken = page.pageToken;
-  } while (pageToken);
-
-  const snapshot = await firestore.collection("users").select("uid", "role", "password").get();
-  const profiles = snapshot.docs.map((profile) => ({
-    id: profile.id,
-    uid: profile.get("uid"),
-    role: profile.get("role"),
-    hasPassword: Object.prototype.hasOwnProperty.call(profile.data(), "password")
-  }));
-  return { authUsers, profiles };
-}
-
-function createLegacyMigrationPlan(classification, projectId, generatedAt = new Date().toISOString()) {
-  return Object.freeze({
-    schemaVersion: PLAN_SCHEMA_VERSION,
-    projectId,
-    generatedAt,
-    entries: classification.eligible.map((entry) => ({ ...entry }))
-  });
-}
-
-function validatePlan(plan, expectedProjectId) {
-  if (plan?.schemaVersion !== PLAN_SCHEMA_VERSION || plan?.projectId !== expectedProjectId
-      || !Array.isArray(plan?.entries)) {
-    throw new Error("Ungültiger oder projektfremder Bestandsschutzplan.");
-  }
+  requireCutoff(plan.cutoff);
   const uids = new Set();
   for (const entry of plan.entries) {
-    if (!cleanString(entry?.uid) || !cleanString(entry?.profileId)
-        || !/^[a-f0-9]{64}$/.test(String(entry?.claimsFingerprint || ""))
-        || uids.has(entry.uid)) {
-      throw new Error("Bestandsschutzplan enthält ungültige oder doppelte Einträge.");
+    if (typeof entry?.uid !== "string" || !entry.uid || uids.has(entry.uid)
+        || !/^[a-f0-9]{64}$/.test(entry.accountFingerprint)
+        || !/^[a-f0-9]{64}$/.test(entry.claimsFingerprint)) {
+      throw new Error("Ungültige oder doppelte UID im Bestandsschutzplan.");
     }
     uids.add(entry.uid);
   }
+  if (projectId === PRODUCTION_PROJECT && (plan.cutoff !== PRODUCTION_CUTOFF
+      || fingerprint(plan) !== PRODUCTION_PLAN_SHA256)) {
+    throw new Error("Der Plan stimmt nicht mit dem festgeschriebenen Produktionsbestand überein.");
+  }
+  for (const entry of plan.entries) Object.freeze(entry);
+  Object.freeze(plan.entries);
+  return Object.freeze(plan);
 }
 
-async function applyLegacyMigrationPlan({ auth, firestore, plan, projectId, dryRun = true }) {
+// Nur die Erstellung des unveränderlichen Plans verwendet die gesamte Liste.
+// Prüfung und Ausführung lesen später ausschließlich die neun einzelnen UIDs.
+function createLegacyMigrationPlan(authUsers, projectId, cutoff) {
+  const boundary = requireCutoff(cutoff);
+  const created = (user) => Date.parse(user.metadata?.creationTime);
+  const entries = authUsers.filter((user) => {
+    if (!Number.isFinite(created(user))) throw new Error("Erstellungszeit eines Kontos fehlt.");
+    return created(user) < boundary;
+  }).sort((a, b) => created(a) - created(b) || (a.uid < b.uid ? -1 : a.uid === b.uid ? 0 : 1))
+    .map((user) => ({
+      uid: user.uid,
+      accountFingerprint: accountFingerprint(user),
+      claimsFingerprint: claimsFingerprint(user.customClaims)
+    }));
+  return validatePlan({ schemaVersion: PLAN_SCHEMA_VERSION, projectId, cutoff, entries }, projectId);
+}
+
+function checkProject(auth, projectId) {
+  if (auth?.app?.options?.projectId !== projectId) throw new Error("Falsches Auth-Projekt.");
+  if (projectId === PRODUCTION_PROJECT) {
+    if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) {
+      throw new Error("Produktionsmigration und Emulatorbetrieb dürfen nicht vermischt werden.");
+    }
+  } else if (projectId !== DEMO_PROJECT || process.env.GCLOUD_PROJECT !== DEMO_PROJECT
+      || !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(process.env.FIREBASE_AUTH_EMULATOR_HOST || "")) {
+    throw new Error("Nur das lokale Auth-Demoprojekt ist für die Simulation zulässig.");
+  }
+}
+
+async function readEntry(auth, entry, cutoff) {
+  const user = await auth.getUser(entry.uid);
+  const claims = user.customClaims || {};
+  if (user.uid !== entry.uid || user.disabled || !user.email
+      || !(Date.parse(user.metadata?.creationTime) < Date.parse(cutoff))
+      || accountFingerprint(user) !== entry.accountFingerprint
+      || claimsFingerprint(claims) !== entry.claimsFingerprint
+      || (Object.hasOwn(claims, "legacy_verified") && claims.legacy_verified !== true)) {
+    throw new Error("UID, Identität, Status oder Claims weichen vom geprüften Bestand ab.");
+  }
+  if (Buffer.byteLength(JSON.stringify({ ...claims, legacy_verified: true })) > 1000) {
+    throw new Error("Die erweiterten Claims würden die Größenbeschränkung überschreiten.");
+  }
+  return user;
+}
+
+async function inspectLegacyMigration({ auth, plan, projectId }) {
   validatePlan(plan, projectId);
-  const current = classifyLegacyAccounts(await collectLegacyMigrationSnapshot({ auth, firestore }));
-  const eligibleByUid = new Map(current.eligible.map((entry) => [entry.uid, entry]));
-  const results = { planned: plan.entries.length, eligibleNow: 0, alreadyProtected: 0, changed: 0, rejected: 0 };
-  const pendingChanges = [];
-
-  for (const planned of plan.entries) {
-    const user = await auth.getUser(planned.uid);
-    if (user.customClaims?.legacy_verified === true) {
-      if (claimsFingerprint(user.customClaims) === planned.claimsFingerprint) results.alreadyProtected += 1;
-      else results.rejected += 1;
-      continue;
+  checkProject(auth, projectId);
+  const pending = [];
+  for (const [index, entry] of plan.entries.entries()) {
+    try {
+      const user = await readEntry(auth, entry, plan.cutoff);
+      if (user.customClaims?.legacy_verified !== true) pending.push(index);
+    } catch (error) {
+      throw new Error(`Bestandsprüfung für B${String(index + 1).padStart(2, "0")} fehlgeschlagen. Keine Freigabe.`, { cause: error });
     }
-    const eligible = eligibleByUid.get(planned.uid);
-    if (!eligible || eligible.profileId !== planned.profileId
-        || eligible.claimsFingerprint !== planned.claimsFingerprint) {
-      results.rejected += 1;
-      continue;
+  }
+  return Object.freeze({
+    planned: plan.entries.length,
+    alreadyProtected: plan.entries.length - pending.length,
+    pending: Object.freeze(pending),
+    planHash: fingerprint(plan)
+  });
+}
+
+function confirmationText(projectId, review) {
+  return `BESTANDSSCHUTZ ${projectId} ${review.planned} KONTEN ${review.pending.length} ÄNDERUNGEN ${review.planHash.slice(0, 16)}`;
+}
+
+async function applyLegacyMigrationPlan({ auth, plan, projectId, dryRun = true, confirm }) {
+  const review = await inspectLegacyMigration({ auth, plan, projectId });
+  const result = {
+    planned: review.planned, eligibleNow: review.pending.length,
+    alreadyProtected: review.alreadyProtected, changed: 0
+  };
+  if (dryRun !== false || !review.pending.length) return result;
+  const phrase = confirmationText(projectId, review);
+  if (typeof confirm !== "function" || await confirm(review, phrase) !== phrase) {
+    throw new Error("Ausdrückliche Bestätigung fehlt. Keine Änderungen durchgeführt.");
+  }
+  // Während der Rückfrage kann sich der Bestand geändert haben. Alle neun
+  // Konten nochmals vollständig prüfen, bevor der erste Schreibzugriff erfolgt.
+  const second = await inspectLegacyMigration({ auth, plan, projectId });
+  if (!isDeepStrictEqual(review, second)) throw new Error("Bestand seit der Bestätigung verändert.");
+
+  // Firebase Auth unterstützt keine Transaktion über mehrere Konten. Während
+  // der Migration andere administrative Claim-Änderungen unterbrechen.
+  for (const index of review.pending) {
+    const entry = plan.entries[index];
+    const current = await readEntry(auth, entry, plan.cutoff);
+    if (current.customClaims?.legacy_verified === true) {
+      throw new Error("Paralleländerung erkannt. Bestand erneut prüfen.");
     }
-    results.eligibleNow += 1;
-    pendingChanges.push({ uid: planned.uid, claims: user.customClaims || {} });
+    const next = { ...current.customClaims, legacy_verified: true };
+    await auth.setCustomUserClaims(entry.uid, next);
+    const after = await readEntry(auth, entry, plan.cutoff);
+    if (!isDeepStrictEqual(after.customClaims, next) || after.emailVerified !== current.emailVerified) {
+      throw new Error("Nachprüfung fehlgeschlagen. Migration angehalten.");
+    }
+    result.changed++;
   }
-
-  // Vor dem ersten Claim-Write müssen alle Planeinträge erneut eindeutig sein.
-  // So erzeugt ein zwischen Audit und Apply veränderter Datensatz keine Teilmigration.
-  if (dryRun || results.rejected > 0) return Object.freeze(results);
-
-  for (const change of pendingChanges) {
-    await auth.setCustomUserClaims(change.uid, {
-      ...change.claims,
-      legacy_verified: true
-    });
-    results.changed += 1;
-  }
-  return Object.freeze(results);
+  const final = await inspectLegacyMigration({ auth, plan, projectId });
+  if (final.pending.length) throw new Error("Bestandsschutz unvollständig. Erneute Prüfung erforderlich.");
+  return result;
 }
 
 module.exports = {
-  applyLegacyMigrationPlan,
-  claimsFingerprint,
-  classifyLegacyAccounts,
-  collectLegacyMigrationSnapshot,
-  createLegacyMigrationPlan,
-  validatePlan
+  PRODUCTION_PROJECT, PRODUCTION_CUTOFF, PRODUCTION_PLAN_SHA256,
+  applyLegacyMigrationPlan, claimsFingerprint, createLegacyMigrationPlan,
+  inspectLegacyMigration, validatePlan
 };

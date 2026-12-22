@@ -334,26 +334,22 @@ test("Firestore-Profilfelder und falsche Bestandsschutzwerte verleihen keinen Zu
   }
 });
 
-test("Unbestätigte Selbstregistrierung darf nur das eigene Spielerprofil fortsetzen", async () => {
+test("Unbestätigte Registrierung erhält auch auf das eigene Profil keinerlei Zugriff", async () => {
   const uid = "unverified-registration";
   const email = "unverified.registration@example.invalid";
-  const db = harness.testEnv.authenticatedContext(uid, {
-    email,
-    email_verified: false
-  }).firestore();
-  await assertSucceeds(setDoc(doc(db, "users", uid), {
-    uid,
-    email,
-    username: "unverified-registration",
-    club: "TSV Ottensheim",
-    role: "spieler"
-  }));
-  await assertSucceeds(getDoc(doc(db, "users", uid)));
+  const db = harness.testEnv.authenticatedContext(uid, { email, email_verified: false }).firestore();
+  const profile = { uid, email, username: "Anna Maria", club: "TSV Ottensheim", role: "spieler" };
+  await assertFails(getDoc(doc(db, "users", uid)));
+  await assertFails(setDoc(doc(db, "users", uid), profile));
+  await harness.testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "users", uid), profile);
+  });
+  await assertFails(getDoc(doc(db, "users", uid)));
   await assertFails(updateDoc(doc(db, "users", uid), { role: "trainer" }));
   await assertFails(getDocs(collection(db, "trainings")));
 });
 
-test("Bibliothek und vollstÃ¤ndiger Trainings-Lebenszyklus funktionieren mit Zielregeln", async () => {
+test("Bibliothek und vollständiger Trainings-Lebenszyklus funktionieren mit Zielregeln", async () => {
   const db = harness.testEnv.authenticatedContext(seeded.modernUid, { role: "trainer" }).firestore();
 
   await assertSucceeds(getDocs(collection(db, "trainings")));

@@ -12,6 +12,15 @@ export class SecureAuthError extends Error {
 }
 
 export function getLoginErrorMessage(error) {
+  if (["registration-name", "registration-email"].includes(error?.phase)) {
+    const reason = error.phase === "registration-name"
+      ? "Der Benutzername konnte nicht gespeichert werden. Du kannst ihn bei der ersten bestätigten Anmeldung ergänzen."
+      : "Firebase hat die Anforderung der Bestätigungs-E-Mail nicht bestätigt.";
+    const hint = error.code === "auth/network-request-failed"
+      ? " Prüfe deine Netzwerkverbindung."
+      : error.code === "auth/too-many-requests" ? " Bitte warte vor dem nächsten Versuch." : "";
+    return `Dein Konto wurde angelegt. ${reason}${hint} Gib unter „Anmelden“ E-Mail und Passwort ein und wähle „Bestätigungs-E-Mail erneut senden“.`;
+  }
   switch (error?.code) {
     case "auth/invalid-credential":
     case "auth/user-not-found":
@@ -27,21 +36,31 @@ export function getLoginErrorMessage(error) {
     case "auth/user-disabled":
       return "Dieses Benutzerkonto ist deaktiviert.";
     case "auth/too-many-requests":
-      return "Zu viele Anmeldeversuche. Bitte später erneut versuchen oder das Passwort zurücksetzen.";
+      return "Zu viele Anfragen. Bitte versuche es später erneut.";
     case "auth/network-request-failed":
       return "Firebase Authentication ist derzeit nicht erreichbar. Bitte die Netzwerkverbindung prüfen.";
     case "auth/operation-not-allowed":
       return "Die E-Mail-/Passwort-Anmeldung ist für dieses Firebase-Projekt nicht aktiviert.";
     case "auth/email-already-in-use":
-      return "Für diese E-Mail-Adresse besteht bereits ein Konto.";
+      return "Für diese E-Mail-Adresse besteht bereits ein Konto. Melde dich an oder fordere mit deinem Passwort einen neuen Bestätigungslink an.";
     case "auth/weak-password":
       return "Das Passwort erfüllt die Firebase-Sicherheitsanforderungen nicht.";
     case "email-not-verified":
       return "Bitte bestätige zuerst deine E-Mail-Adresse über den zugesendeten Link.";
     case "auth/email-already-verified":
-      return "Die E-Mail-Adresse ist bereits bestätigt. Du kannst dich anmelden.";
+      return "Für dieses Konto ist keine weitere Bestätigung nötig. Du kannst dich anmelden.";
+    case "verification/cooldown":
+      return "Bitte warte nach jeder Anforderung eine Minute, bevor du erneut einen Bestätigungslink anforderst.";
+    case "auth/expired-action-code":
+    case "auth/invalid-action-code":
+      return "Der Link ist ungültig, abgelaufen oder bereits verwendet. Fordere bei Bedarf einen neuen Link an.";
+    case "auth/invalid-continue-uri":
+    case "auth/unauthorized-continue-uri":
+    case "auth/invalid-sender":
+    case "auth/invalid-message-payload":
+      return "Die Firebase-Mailkonfiguration ist fehlerhaft. Bitte kontaktiere den Verein.";
     default:
-      return "Die Anmeldung ist wegen eines unerwarteten Firebase-Fehlers fehlgeschlagen.";
+      return "Firebase konnte den Vorgang nicht abschließen. Versuche es später erneut.";
   }
 }
 
@@ -68,7 +87,7 @@ export function getSafeProfileDiagnostic(error) {
     claimPresent: diagnostic.claimPresent === true,
     source,
     exists: diagnostic.exists === true,
-    project: diagnostic.project === "coachboarddb" ? "coachboarddb" : "unexpected",
+    project: ["coachboarddb", "demo-coachboard-auth"].includes(diagnostic.project) ? diagnostic.project : "unexpected",
     database: diagnostic.database === "(default)" ? "(default)" : "unexpected"
   });
 }
@@ -100,17 +119,16 @@ function isEmail(value) {
 }
 
 function getVerifiedRole(claims) {
-  const claimedRole = typeof claims?.role === "string"
-    ? claims.role.trim().toLowerCase()
-    : "";
-
+  const claimedRole = claims?.role;
   return ALLOWED_ROLES.has(claimedRole) ? claimedRole : "spieler";
 }
 
 function getProfileResolution(user, claims, previousClaimProfileId = "") {
-  const claimedProfileId = typeof claims?.profile_id === "string"
-    ? claims.profile_id.trim()
-    : "";
+  if (Object.hasOwn(claims || {}, "profile_id")
+      && (typeof claims.profile_id !== "string" || !SAFE_PROFILE_ID.test(claims.profile_id))) {
+    throw new SecureAuthError("invalid-profile-id", "Die serverseitige Profilzuordnung ist ungültig.");
+  }
+  const claimedProfileId = claims?.profile_id;
   const cachedProfileId = String(previousClaimProfileId || "").trim();
   const profileId = claimedProfileId || cachedProfileId || String(user?.uid || "");
   const source = claimedProfileId ? "claim" : cachedProfileId ? "claim-cache" : "uid";
@@ -164,7 +182,7 @@ export function createSecureAuthFlow(dependencies) {
     observeAuthState,
     logoutFromAuth,
     validateAuthSession = async () => true,
-    validateEmailVerification = async () => true,
+    validateEmailVerification,
     readTokenClaims,
     readProfile,
     onStateChange = () => {}
@@ -204,7 +222,7 @@ export function createSecureAuthFlow(dependencies) {
   function publish(nextState) {
     if (disposed) return;
     state = Object.freeze(nextState);
-    onStateChange(state);
+    return onStateChange(state);
   }
 
   async function handleAuthState(user, forceRefresh = false) {
@@ -217,17 +235,20 @@ export function createSecureAuthFlow(dependencies) {
       return;
     }
 
-    publish({ status: "loading-profile", user, profile: null, role: null, error: null });
+    if (state.status !== "authenticated" || state.user.uid !== user.uid) {
+      publish({ status: "loading-profile", user, profile: null, role: null, error: null });
+    }
 
     try {
-      if (!await validateEmailVerification(user)) {
+      const claims = await readTokenClaims(user, forceRefresh);
+      if (!await validateEmailVerification(user, claims)) {
         throw new SecureAuthError(
           "email-not-verified",
-          "Bitte bestätige zuerst deine E-Mail-Adresse über den zugesendeten Link.",
+          "Bitte bestätige zuerst deine E-Mail-Adresse. Wenn der Link fehlt oder abgelaufen ist, gib dein Passwort erneut ein und fordere einen neuen Link an.",
           { phase: "email-verification-check" }
         );
       }
-      const claims = await readTokenClaims(user, forceRefresh);
+      if (disposed || currentGeneration !== generation) return;
       const resolution = getProfileResolution(user, claims, claimProfileIds.get(user.uid));
       if (resolution.claimPresent) {
         claimProfileIds.set(user.uid, resolution.profileId);
@@ -242,7 +263,7 @@ export function createSecureAuthFlow(dependencies) {
 
       if (disposed || currentGeneration !== generation) return;
 
-      publish({
+      await publish({
         status: "authenticated",
         user,
         profile,
@@ -269,6 +290,7 @@ export function createSecureAuthFlow(dependencies) {
               phase: error?.phase || "profile-load"
             });
 
+      manualLoginRequested = false;
       publish({ status: "error", user: null, profile: null, role: null, error: safeError });
       await logoutFromAuth().catch(() => {});
     }
@@ -283,7 +305,7 @@ export function createSecureAuthFlow(dependencies) {
       if (!unsubscribe) {
         unsubscribe = observeAuthState((user) => {
           // Persistierte Firebase-Sitzungen werden beim Seitenstart verworfen,
-          // ohne Claims, Profile oder geschÃ¼tzte Daten zu laden.
+          // ohne Claims, Profile oder geschützte Daten zu laden.
           if (!startupInFlight) {
             startupInFlight = (async () => {
               ++generation;
@@ -294,6 +316,12 @@ export function createSecureAuthFlow(dependencies) {
               resolveStartup = null;
             })();
             return;
+          }
+
+          if (!user) {
+            observedUid = null;
+            claimProfileIds.clear();
+            manualLoginRequested = false;
           }
 
           if (!manualLoginRequested) {
@@ -344,7 +372,10 @@ export function createSecureAuthFlow(dependencies) {
       await startupReady;
       manualLoginRequested = true;
       try {
-        return await loginWithEmailPassword(normalizedEmail, password);
+        const credential = await loginWithEmailPassword(normalizedEmail, password);
+        // Das Formular bleibt bis zum Abschluss der zum Login gehörenden Prüfung gesperrt.
+        if (authStateInFlightUid === credential.user.uid) await authStateInFlight;
+        return credential;
       } catch (error) {
         manualLoginRequested = false;
         await logoutFromAuth().catch(() => {});
@@ -397,6 +428,8 @@ export function createSecureAuthFlow(dependencies) {
       ++generation;
       manualLoginRequested = false;
       registrationInProgress = false;
+      observedUid = null;
+      claimProfileIds.clear();
       publish({ status: "signed-out", user: null, profile: null, role: null, error: null });
       await logoutFromAuth();
     },

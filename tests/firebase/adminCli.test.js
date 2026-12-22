@@ -117,15 +117,12 @@ test("sicherer Website-Modus besitzt keine administrative Callable-Anbindung", a
   assert.equal(usersService.includes("httpsCallable"), false);
   assert.equal(functionsIndex.includes("adminListUsers"), false);
   assert.equal(functionsIndex.includes("adminCreateUser"), false);
-  assert.match(
-    usersService,
-    /function fetchUsers\(\)[\s\S]*?if \(isSecureAuthMode\)[\s\S]*?throw new Error[\s\S]*?getDocs\(collection\(db, "users"\)\)/
-  );
+  assert.doesNotMatch(usersService, /getDocs|createAuthAccount|setDoc|password|updatePayload\.role/);
   assert.match(
     main,
     /userManagementNav\?\.classList\.toggle\("is-hidden", !isAdmin\)/
   );
-  assert.match(main, /if \(!isSecureAuthMode[\s\S]*?state\.activeView = "user-management"/);
+  assert.match(main, /geschützte Vereinsadministration/);
 });
 
 test("Produktive Selbstregistrierung erstellt ausschließlich ein eigenes Spielerprofil", async () => {
@@ -138,16 +135,14 @@ test("Produktive Selbstregistrierung erstellt ausschließlich ein eigenes Spiele
   assert.match(html, /name="password_confirmation"/);
   assert.match(html, /id="back-to-login-btn"/);
   assert.match(authService, /registerPlayerAccount[\s\S]*createUserWithEmailAndPassword/);
-  const registrationImplementation = authService.match(
-    /export async function registerPlayerAccount[\s\S]*?\r?\n}\r?\n\r?\n\/\/ Logout/
-  )?.[0] || "";
-  assert.notEqual(registrationImplementation, "");
-  assert.match(registrationImplementation, /sendEmailVerification/);
-  assert.doesNotMatch(registrationImplementation, /deleteUser/);
-  assert.match(registrationImplementation, /role: "spieler"/);
-  assert.match(registrationImplementation, /setDoc\(profileRef/);
+  const adapter = await readFile(new URL("../../Backend/secureAuthAdapter.js", import.meta.url), "utf8");
+  assert.doesNotMatch(authService, /firebase\/firestore|deleteUser/);
+  assert.match(authService, /await requestVerification\(user\)/);
+  assert.match(adapter, /canCompleteRegistration[\s\S]*?claims\?\.email_verified === true/);
+  assert.match(adapter, /role: "spieler"/);
+  assert.match(adapter, /if \(current\.exists\(\)\) return current\.data\(\);[\s\S]*transaction\.set/);
   assert.match(main, /registerWithProfile/);
-  assert.match(main, /registerPlayerAccount\(username, email, password, "TSV Ottensheim"\)/);
+  assert.match(main, /registerPlayerAccount\(username, email, password\)/);
   assert.doesNotMatch(main, /registerPlayerAccount\([^)]*(trainer|admin)/);
   assert.match(html, /Bestätigungs-E-Mail/);
   assert.match(html, /id="verification-resend-btn"/);

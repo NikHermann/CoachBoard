@@ -18,9 +18,12 @@ test("nicht freigegebene Hosts starten keine vorgezogenen Firestore-Abfragen", (
   assert.doesNotMatch(main, /initialDataLoadPromise\s*=\s*loadAll/);
 });
 
-test("Preview kennzeichnet coachboarddb und blockiert die Selbstregistrierung", () => {
+test("Preview kennzeichnet das echte Projekt und bietet dieselbe Registrierung an", () => {
   assert.match(firebase, /projectId: "coachboarddb"/);
-  assert.match(main, /Anmeldung verwendet echte Konten aus coachboarddb\. Registrierung ist deaktiviert/);
-  assert.match(main, /if \(!isSecureRegistrationAllowed\)[\s\S]*Registrierungen sind auf dieser Test-Preview deaktiviert/);
-  assert.match(html, /id="register-tab" class="auth-tab is-hidden"/);
+  assert.match(firebase, /!isProductionAuthMode && !isLocalAuthTestMode/);
+  assert.match(firebase, /persistence: inMemoryPersistence/);
+  assert.match(main, /Test-Preview mit coachboarddb/);
+  assert.match(main, /registerTab\.classList\.remove\("is-hidden"\)/);
+  assert.doesNotMatch(main, /isSecureRegistrationAllowed|Registrierung ist deaktiviert|createUser\(/);
+  assert.match(html, /id="register-tab".*data-auth-tab="register">Registrieren/);
 });

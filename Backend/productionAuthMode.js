@@ -13,6 +13,7 @@ const PRODUCTION_HOSTS = new Set([
 
 function normalizedHttpsHost(locationLike) {
   if (!locationLike || locationLike.protocol !== "https:") return "";
+  if (locationLike.port && locationLike.port !== "443") return "";
   return String(locationLike.hostname || "").toLowerCase();
 }
 

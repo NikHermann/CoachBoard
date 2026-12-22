@@ -61,6 +61,9 @@ test("die konkrete Vercel-Test-Preview aktiviert ausschließlich über HTTPS den
 });
 
 test("andere Vercel-Deployments und ähnlich benannte Domains bleiben gesperrt", () => {
+  const alternatePort = new URL(`https://${VERCEL_TEST_PREVIEW_HOST}:8443/`);
+  assert.equal(resolveProductionAuthMode(alternatePort), false);
+  assert.equal(resolveVercelTestPreviewMode(alternatePort), false);
   for (const hostname of [
     "tsv-trainingsplatz.vercel.app",
     "tsv-trainingsplatz-git-main-tsv-trainingsplatz-s-projects.vercel.app",

@@ -1,5 +1,5 @@
 import { fetchTrainingEntries, createTraining, updateTraining, deleteTraining } from "./trainingsService.js";
-import { fetchUsers, createUser, updateUserProfile, deleteUser } from "./usersService.js";
+import { updateUserProfile } from "./usersService.js";
 import { searchExercisesForAi } from "./aiExerciseService.js";
 import {
   sendExercisesToBackend,
@@ -27,20 +27,13 @@ import { isValidAvatarData, prepareAvatarData } from "./avatarUtils.js";
 import { getUsernameValidationError, normalizeUsername } from "./usernameValidation.js";
 
 const isSecureAuthMode = isLocalAuthTestMode || isProductionAuthMode;
-const isSecureRegistrationAllowed = isLocalAuthTestMode || !isVercelTestPreviewMode;
-
-const STORAGE_KEY = "coachboardCurrentUserId";
-let loginInProgress = false;
-let passwordResetInProgress = false;
-let verificationResendInProgress = false;
-let registrationInProgress = false;
+let authActionInProgress = false;
 let secureAuthFlow = null;
 let secureSessionCheckInProgress = null;
 
 const state = {
   activeView: "library",
   trainings: [],
-  users: [],
   currentUser: null,
   filteredTrainings: [],
   exerciseEntries: [],
@@ -237,6 +230,7 @@ const loginUsername = document.getElementById("login-username");
 const loginPassword = document.getElementById("login-password");
 const loginIdentifierLabel = document.getElementById("login-identifier-label");
 const loginAuthNote = document.getElementById("login-auth-note");
+const authStatus = document.getElementById("auth-status");
 const registerTab = document.getElementById("register-tab");
 const backToLoginBtn = document.getElementById("back-to-login-btn");
 const passwordResetBtn = document.getElementById("password-reset-btn");
@@ -346,14 +340,8 @@ const newPasswordInput = document.getElementById("new-password-input");
 const repeatPasswordInput = document.getElementById("repeat-password-input");
 const backToProfileFromPasswordBtn = document.getElementById("back-to-profile-from-password-btn");
 const cancelPasswordEditBtn = document.getElementById("cancel-password-edit-btn");
-const adminUserSection = document.getElementById("admin-user-section");
-const adminCreateUserForm = document.getElementById("admin-create-user-form");
 const userManagementNav = document.getElementById("user-management-nav");
 const userManagementTableWrap = document.getElementById("user-management-table-wrap");
-const userManagementCreateForm = document.getElementById("user-management-create-form");
-const devRoleSection = document.getElementById("dev-role-section");
-const devRoleForm = document.getElementById("dev-role-form");
-const profileRoleSelect = document.getElementById("profile-role-select");
 
 
 
@@ -504,7 +492,6 @@ function normalizeUser(user) {
     username: user.username || user.name || "Unbekannt",
     club: user.club || "TSV Ottensheim",
     role: normalizeRole(user.role),
-    password: typeof user.password === "string" ? user.password : "",
     avatarData: isValidAvatarData(user.avatarData) ? user.avatarData : ""
   };
 }
@@ -573,7 +560,30 @@ function isImageDataUrl(value) {
   return typeof value === "string" && value.startsWith("data:image/");
 }
 
+function setAuthStatus(message = "", error = false) {
+  authStatus.classList.toggle("error", error);
+  authStatus.textContent = message;
+}
+
+async function runAuthAction(action) {
+  if (!isSecureAuthMode || authActionInProgress || state.currentUser) return;
+  authActionInProgress = true;
+  setAuthStatus();
+  const buttons = authScreen.querySelectorAll("button");
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    await action();
+  } catch (error) {
+    console.warn("CoachBoard Auth-Diagnose:", getSafeAuthDiagnostic(error));
+    setAuthStatus(getLoginErrorMessage(error), true);
+  } finally {
+    authActionInProgress = false;
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
 function setAuthTab(tabName) {
+  setAuthStatus();
   authTabButtons.forEach((button) => {
     button.classList.toggle("is-active", button.dataset.authTab === tabName);
   });
@@ -593,53 +603,6 @@ function showApp() {
   dashboardApp.classList.remove("is-hidden");
 }
 
-function setCurrentUser(user) {
-  state.currentUser = user || null;
-
-  // Alte dauerhafte Anmeldung entfernen, damit der Login nur pro Browser-Sitzung gilt.
-  localStorage.removeItem(STORAGE_KEY);
-
-  if (state.currentUser && !isSecureAuthMode) {
-    sessionStorage.setItem(STORAGE_KEY, state.currentUser.id);
-    showApp();
-  } else if (state.currentUser) {
-    sessionStorage.removeItem(STORAGE_KEY);
-    showApp();
-  } else {
-    sessionStorage.removeItem(STORAGE_KEY);
-    showAuth();
-  }
-
-  updateCurrentUserUI();
-  render();
-}
-
-function syncCurrentUserFromStorage() {
-  // Falls von einer älteren Version noch ein Login in localStorage liegt, wird er entfernt.
-  localStorage.removeItem(STORAGE_KEY);
-
-  const savedUserId = sessionStorage.getItem(STORAGE_KEY);
-
-  if (!savedUserId) {
-    state.currentUser = null;
-    showAuth();
-    updateCurrentUserUI();
-    return;
-  }
-
-  const matchedUser = state.users.find((user) => user.id === savedUserId) || null;
-  state.currentUser = matchedUser;
-
-  if (matchedUser) {
-    showApp();
-  } else {
-    sessionStorage.removeItem(STORAGE_KEY);
-    showAuth();
-  }
-
-  updateCurrentUserUI();
-}
-
 function updateCurrentUserUI() {
   const user = state.currentUser;
 
@@ -651,15 +614,11 @@ function updateCurrentUserUI() {
     profileUsernameDisplay.textContent = "—";
     profileRoleDisplay.textContent = "—";
     profileClubDisplay.textContent = "—";
-    profileRoleSelect.value = "spieler";
     usernameEditInput.value = "";
     currentPasswordInput.value = "";
     newPasswordInput.value = "";
     repeatPasswordInput.value = "";
-    adminUserSection?.classList.add("is-hidden");
-    devRoleSection?.classList.add("is-hidden");
     userManagementNav?.classList.add("is-hidden");
-    userManagementCreateForm?.classList.add("is-hidden");
     templateOptionField?.classList.add("is-hidden");
     createTrainingBtn?.classList.add("is-hidden");
     profilePictureRemoveBtn?.classList.add("is-hidden");
@@ -677,7 +636,6 @@ function updateCurrentUserUI() {
   profileUsernameDisplay.textContent = user.username;
   profileRoleDisplay.textContent = getRoleLabel(user.role);
   profileClubDisplay.textContent = user.club;
-  profileRoleSelect.value = normalizeRole(user.role);
   usernameEditInput.value = user.username;
   currentPasswordInput.value = "";
   newPasswordInput.value = "";
@@ -685,10 +643,7 @@ function updateCurrentUserUI() {
 
   const isAdmin = normalizeRole(user.role) === "admin";
   const canCreateTraining = isAdmin || normalizeRole(user.role) === "trainer";
-  adminUserSection?.classList.toggle("is-hidden", !isAdmin || isSecureAuthMode);
-  devRoleSection?.classList.toggle("is-hidden", !isAdmin || isSecureAuthMode);
   userManagementNav?.classList.toggle("is-hidden", !isAdmin);
-  userManagementCreateForm?.classList.toggle("is-hidden", !isAdmin || isSecureAuthMode);
   templateOptionField?.classList.toggle("is-hidden", !isAdmin);
   createTrainingBtn?.classList.toggle("is-hidden", !canCreateTraining);
 
@@ -1892,99 +1847,8 @@ function renderUserManagementView() {
     return;
   }
 
-  if (isSecureAuthMode) {
-    userManagementTableWrap.innerHTML = `
-      <div class="empty-state">Die Benutzerverwaltung erfolgt über die geschützte Vereinsadministration.</div>
-    `;
-    return;
-  }
-
-  if (!state.users.length) {
-    userManagementTableWrap.innerHTML = `
-      <div class="empty-state">Keine Benutzer vorhanden.</div>
-    `;
-    return;
-  }
-
-  const rows = state.users
-      .map((user) => {
-        const isCurrentUser = state.currentUser && user.id === state.currentUser.id;
-        const safeUsername = escapeHtml(user.username);
-        const safeClub = escapeHtml(user.club || "");
-
-        return `
-          <tr>
-            <td data-label="Benutzer">
-              <strong>${safeUsername}</strong>
-              ${isCurrentUser ? `<span class="detail-pill" style="margin-left: 8px;">Du</span>` : ""}
-            </td>
-
-            <td data-label="Verein">
-              <input
-                class="field__control user-club-input"
-                type="text"
-                value="${safeClub}"
-                placeholder="Verein"
-                data-user-id="${user.id}"
-              />
-            </td>
-
-            <td data-label="Rolle">
-              <select class="field__control user-role-select" data-user-id="${user.id}">
-                <option value="spieler" ${normalizeRole(user.role) === "spieler" ? "selected" : ""}>Spieler</option>
-                <option value="trainer" ${normalizeRole(user.role) === "trainer" ? "selected" : ""}>Trainer</option>
-                <option value="admin" ${normalizeRole(user.role) === "admin" ? "selected" : ""}>Admin</option>
-              </select>
-            </td>
-
-            ${isSecureAuthMode ? "" : `
-              <td data-label="Neues Passwort">
-                <input
-                  class="field__control user-password-input"
-                  type="password"
-                  placeholder="Passwort ändern"
-                  data-user-id="${user.id}"
-                />
-              </td>
-            `}
-
-            <td data-label="Aktion">
-              <div class="table-actions">
-                <button class="btn btn--primary btn--small user-save-btn" type="button" data-user-id="${user.id}">
-                  Speichern
-                </button>
-
-                ${isSecureAuthMode && !isCurrentUser ? `
-                  <button class="btn btn--secondary btn--small user-status-btn" type="button" data-user-id="${user.id}">
-                    ${user.disabled ? "Reaktivieren" : "Sperren"}
-                  </button>
-                ` : ""}
-
-                <button class="btn btn--secondary btn--small user-delete-btn" type="button" data-user-id="${user.id}">
-                  Löschen
-                </button>
-              </div>
-            </td>
-          </tr>
-        `;
-      })
-      .join("");
-
   userManagementTableWrap.innerHTML = `
-    <table class="training-table">
-      <thead>
-        <tr>
-          <th>Benutzer</th>
-          <th>Verein</th>
-          <th>Rolle</th>
-          ${isSecureAuthMode ? "" : "<th>Neues Passwort</th>"}
-          <th>Aktion</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rows}
-      </tbody>
-    </table>
+    <div class="empty-state">Die Benutzerverwaltung erfolgt über die geschützte Vereinsadministration.</div>
   `;
 }
 
@@ -2020,7 +1884,7 @@ function render() {
     renderExerciseLibrary();
   }
 
-  updateBrowserUrl();
+  if (state.currentUser) updateBrowserUrl();
 }
 
 function readFiltersFromInputs() {
@@ -2538,44 +2402,9 @@ async function collectExercisesFromForm() {
   });
 }
 
-async function loadAll(options = {}) {
-  const applyRoute = Boolean(options.applyRoute);
-
-  try {
-    const [trainingEntries, userEntries] = await Promise.all([fetchTrainingEntries(), fetchUsers()]);
-
-    state.trainings = trainingEntries.map(normalizeTraining);
-    state.users = userEntries.map(normalizeUser);
-    state.exerciseEntries = buildExerciseEntries();
-
-    populateAgeFilter();
-    populatePlayersFilter();
-    populateExerciseAgeFilter();
-    populateExercisePlayersFilter();
-    populateTrainingAgeGroupSelect();
-
-    if (state.currentUser) {
-      state.currentUser = state.users.find((user) => user.id === state.currentUser.id) || null;
-    }
-
-    syncCurrentUserFromStorage();
-
-    if (applyRoute) {
-      applyBrowserRoute();
-    }
-
-    render();
-    return true;
-  } catch (error) {
-    console.error("Fehler beim Laden:", error);
-    alert("Fehler beim Laden. Schau in die Browser-Konsole.");
-    return false;
-  }
-}
-
 function clearAuthenticatedData() {
   state.trainings = [];
-  state.users = [];
+  state.activeView = "library";
   state.exerciseEntries = [];
   state.filteredTrainings = [];
   state.filteredExerciseEntries = [];
@@ -2584,21 +2413,20 @@ function clearAuthenticatedData() {
   state.editingTrainingId = null;
   state.currentPage = 1;
   resetTrainingCreateForm();
-  setCurrentUser(null);
+  state.currentUser = null;
+  showAuth();
+  updateCurrentUserUI();
+  render();
 }
 
-async function loadSecureTrainingData(options = {}) {
-  if (!state.currentUser) return false;
+async function reloadApplicationData(options = {}) {
+  const account = state.currentUser;
+  if (!account || secureAuthFlow?.getState().status !== "authenticated") return false;
 
   try {
-    const [trainingEntries, managedUsers] = await Promise.all([
-      fetchTrainingEntries(),
-      Promise.resolve([state.currentUser])
-    ]);
+    const trainingEntries = await fetchTrainingEntries();
+    if (state.currentUser !== account) return false;
     state.trainings = trainingEntries.map(normalizeTraining);
-    state.users = managedUsers.map(normalizeUser);
-    state.currentUser = state.users.find((user) => user.uid === state.currentUser.uid)
-      || state.currentUser;
     state.exerciseEntries = buildExerciseEntries();
     populateAgeFilter();
     populatePlayersFilter();
@@ -2608,19 +2436,17 @@ async function loadSecureTrainingData(options = {}) {
 
     if (options.applyRoute) {
       applyBrowserRoute();
+      updateCurrentUserUI();
     }
 
     render();
     return true;
   } catch (error) {
-    console.error("Geschützte Trainingsdaten konnten nicht geladen werden:", error);
-    alert("Die Trainingsdaten konnten nicht geladen werden.");
+    if (state.currentUser !== account) return false;
+    console.warn("CoachBoard Trainingsdiagnose:", getSafeAuthDiagnostic(error, "training-load"));
+    if (!options.applyRoute) alert("Die Trainingsdaten konnten nicht geladen werden.");
     return false;
   }
-}
-
-async function reloadApplicationData(options = {}) {
-  return isSecureAuthMode ? loadSecureTrainingData(options) : loadAll(options);
 }
 
 async function handleSecureAuthState(authState) {
@@ -2645,13 +2471,7 @@ async function handleSecureAuthState(authState) {
     if (profileDiagnostic) {
       console.info("CoachBoard Profil-Diagnose:", profileDiagnostic);
     }
-    const profileDiagnosticText = profileDiagnostic
-      ? `\nProfil: claimPresent=${profileDiagnostic.claimPresent}, source=${profileDiagnostic.source}, `
-        + `exists=${profileDiagnostic.exists}, project=${profileDiagnostic.project}, `
-        + `database=${profileDiagnostic.database}`
-      : "";
-    alert(`${authState.error?.message || "Die sichere Anmeldung ist fehlgeschlagen."}\n`
-      + `Diagnose: ${diagnostic.phase}: ${diagnostic.code}${profileDiagnosticText}`);
+    setAuthStatus(authState.error?.message || "Die sichere Anmeldung ist fehlgeschlagen.", true);
     return;
   }
 
@@ -2665,34 +2485,37 @@ async function handleSecureAuthState(authState) {
     role: authState.role
   });
 
-  state.users = [currentUser];
-  setCurrentUser(currentUser);
-  await loadSecureTrainingData({ applyRoute: true });
+  // Ein Tokenwechsel beim Speichern darf keine offenen Formulare zurücksetzen.
+  if (state.currentUser?.uid === currentUser.uid && state.currentUser.id === currentUser.id
+      && state.currentUser.role === currentUser.role) return;
+  setAuthStatus();
+  state.currentUser = currentUser;
+  const loaded = await reloadApplicationData({ applyRoute: true });
+  if (state.currentUser !== currentUser) return;
+  if (loaded) {
+    showApp();
+  } else {
+    await secureAuthFlow.logout().catch(() => {});
+    setAuthStatus("Die Trainingsdaten konnten nicht geladen werden. Prüfe die Verbindung und melde dich erneut an.", true);
+  }
 }
 
 function activateSecureAuthMode() {
-  registerTab?.classList.toggle("is-hidden", !isSecureRegistrationAllowed);
+  registerTab.classList.remove("is-hidden");
   passwordResetBtn?.classList.remove("is-hidden");
   verificationResendBtn?.classList.remove("is-hidden");
   loginIdentifierLabel.textContent = "E-Mail-Adresse";
   loginUsername.type = "email";
   loginUsername.placeholder = "E-Mail-Adresse eingeben";
   loginUsername.autocomplete = "email";
+  loginAuthNote.classList.toggle("preview", isVercelTestPreviewMode);
   loginAuthNote.textContent = isLocalAuthTestMode
-    ? "Lokaler sicherer Testmodus: Anmeldung ausschließlich über Firebase Authentication."
+    ? "Lokaler Test mit Firebase-Emulatoren. Bestätigungslinks findest du im Authentication-Emulator."
     : isVercelTestPreviewMode
-      ? "Geschützte Test-Preview: Anmeldung verwendet echte Konten aus coachboarddb. Registrierung ist deaktiviert."
-      : "Sichere Anmeldung mit E-Mail-Adresse und Firebase Authentication.";
+      ? "Test-Preview mit coachboarddb. Anmeldung, Registrierung und Änderungen betreffen echte Konten und Vereinsdaten."
+      : "";
 
-  [adminCreateUserForm, userManagementCreateForm].forEach((form) => {
-    const passwordInput = form?.querySelector('[name="password"]');
-    passwordInput?.removeAttribute("required");
-    passwordInput?.closest(".field")?.classList.add("is-hidden");
-  });
-
-  secureAuthFlow = createSecureAuthAdapter((authState) => {
-    void handleSecureAuthState(authState);
-  });
+  secureAuthFlow = createSecureAuthAdapter(handleSecureAuthState);
   secureAuthFlow.start();
 
   document.addEventListener("visibilitychange", () => {
@@ -2702,11 +2525,12 @@ function activateSecureAuthMode() {
 }
 
 async function requireValidSecureSession() {
-  if (!isSecureAuthMode) return true;
+  if (!isSecureAuthMode || !state.currentUser) return false;
   if (secureSessionCheckInProgress) return secureSessionCheckInProgress;
 
+  const account = state.currentUser;
   secureSessionCheckInProgress = secureAuthFlow.validateSession()
-      .then(() => true)
+      .then(() => state.currentUser === account && secureAuthFlow.getState().status === "authenticated")
       .catch((error) => {
         if (error?.code === "session-check-network") {
           alert(getSessionErrorMessage(error.cause || error));
@@ -2718,20 +2542,6 @@ async function requireValidSecureSession() {
       });
 
   return secureSessionCheckInProgress;
-}
-
-function findNewestMatchingUser(username, club, role) {
-  const targetRole = normalizeRole(role);
-
-  for (let index = state.users.length - 1; index >= 0; index -= 1) {
-    const user = state.users[index];
-
-    if (user.username === username && user.club === club && normalizeRole(user.role) === targetRole) {
-      return user;
-    }
-  }
-
-  return null;
 }
 
 function bindEvents() {
@@ -2840,190 +2650,74 @@ function bindEvents() {
   loginForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
-    if (!isSecureAuthMode) {
-      alert("Diese Domain ist für die Anmeldung nicht freigegeben.");
-      return;
-    }
-
-    const enteredEmail = String(loginUsername.value || "").trim();
-    const enteredPassword = String(loginPassword.value || "");
-
-    if (!enteredEmail) {
-      alert("Bitte E-Mail-Adresse eingeben.");
-      return;
-    }
-
-    if (loginInProgress) {
-      return;
-    }
-
-    loginInProgress = true;
-
-    try {
+    const enteredEmail = loginUsername.value.trim();
+    const enteredPassword = loginPassword.value;
+    await runAuthAction(async () => {
       await secureAuthFlow.loginWithEmail(enteredEmail, enteredPassword);
       loginPassword.value = "";
-    } catch (error) {
-      const diagnostic = getSafeAuthDiagnostic(error, "sign-in");
-      console.warn("CoachBoard Auth-Diagnose:", diagnostic);
-      alert(`${getLoginErrorMessage(error)}\nDiagnose: ${diagnostic.phase}: ${diagnostic.code}`);
-    } finally {
-      loginInProgress = false;
-    }
+    });
   });
 
-  passwordResetBtn?.addEventListener("click", async () => {
-    if (!isSecureAuthMode || passwordResetInProgress) return;
-
-    const email = String(loginUsername.value || "").trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      alert("Bitte zuerst eine gültige E-Mail-Adresse eingeben.");
+  passwordResetBtn.addEventListener("click", () => runAuthAction(async () => {
+    const email = loginUsername.value.trim().toLowerCase();
+    if (!email || !loginUsername.reportValidity()) {
+      setAuthStatus("Bitte zuerst eine gültige E-Mail-Adresse eingeben.", true);
       return;
     }
-
-    passwordResetInProgress = true;
-    passwordResetBtn.disabled = true;
-
     try {
       await sendResetMailToEmail(email);
-    } catch {
-      // Absichtlich identische Rückmeldung, damit kein Kontobestand offengelegt wird.
-    } finally {
-      passwordResetInProgress = false;
-      passwordResetBtn.disabled = false;
-      alert("Falls für diese E-Mail-Adresse ein Konto existiert, wurde eine Reset-E-Mail angefordert.");
-    }
-  });
-
-  verificationResendBtn?.addEventListener("click", async () => {
-    if (!isSecureAuthMode || verificationResendInProgress) return;
-
-    const email = String(loginUsername.value || "").trim().toLowerCase();
-    const password = String(loginPassword.value || "");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) {
-      alert("Bitte gib zuerst E-Mail-Adresse und Passwort des unbestätigten Kontos ein.");
-      return;
-    }
-
-    const cooldownKey = "coachboardVerificationResendAt";
-    const lastSentAt = Number(localStorage.getItem(cooldownKey) || 0);
-    const remainingSeconds = Math.ceil((60000 - (Date.now() - lastSentAt)) / 1000);
-    if (remainingSeconds > 0) {
-      alert(`Bitte warte noch ${remainingSeconds} Sekunden, bevor du die E-Mail erneut anforderst.`);
-      return;
-    }
-
-    verificationResendInProgress = true;
-    verificationResendBtn.disabled = true;
-    try {
-      await resendVerificationEmail(email, password);
-      localStorage.setItem(cooldownKey, String(Date.now()));
-      alert("Bestätigungs-E-Mail wurde erneut gesendet. Bitte prüfe auch deinen Spam-Ordner.");
     } catch (error) {
-      const diagnostic = getSafeAuthDiagnostic(error, "verification-resend");
-      console.warn("CoachBoard Verifizierungsdiagnose:", diagnostic);
-      alert(`${getLoginErrorMessage(error)}\nDiagnose: ${diagnostic.phase}: ${diagnostic.code}`);
-    } finally {
-      verificationResendInProgress = false;
-      verificationResendBtn.disabled = false;
+      // Bei unbekannter Adresse bleibt die Rückmeldung neutral.
+      if (!["auth/user-not-found", "auth/user-disabled"].includes(error.code)) throw error;
     }
-  });
+    setAuthStatus("Falls ein Konto besteht, wurde ein Link zum Zurücksetzen des Passworts angefordert. Öffne den Link und kehre danach zur Anmeldung zurück.");
+  }));
+
+  verificationResendBtn.addEventListener("click", () => runAuthAction(async () => {
+    if (!loginForm.reportValidity()) return;
+    await resendVerificationEmail(loginUsername.value.trim().toLowerCase(), loginPassword.value);
+    loginPassword.value = "";
+    setAuthStatus("Bestätigungs-E-Mail erneut angefordert. Prüfe auch den Spam-Ordner. Öffne den aktuellen Link und melde dich danach hier an.");
+  }));
 
   registerForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-
-    if (isSecureAuthMode) {
-      if (!isSecureRegistrationAllowed) {
-        setAuthTab("login");
-        alert("Registrierungen sind auf dieser Test-Preview deaktiviert, da sie produktive Firebase-Konten anlegen würden.");
-        return;
-      }
-      if (registrationInProgress) return;
-
-      const formData = new FormData(registerForm);
-      const username = normalizeUsername(formData.get("username"));
-      const email = String(formData.get("email") || "").trim().toLowerCase();
-      const password = String(formData.get("password") || "");
-      const confirmation = String(formData.get("password_confirmation") || "");
-
-      const usernameError = getUsernameValidationError(username);
-      if (usernameError) {
-        alert(usernameError);
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        alert("Bitte eine gültige E-Mail-Adresse eingeben.");
-        return;
-      }
-      const passwordError = getPasswordValidationError(password);
-      if (passwordError) {
-        alert(passwordError);
-        return;
-      }
-      if (password !== confirmation) {
-        alert("Die Passwörter stimmen nicht überein.");
-        return;
-      }
-
-      registrationInProgress = true;
-      const submitButton = registerForm.querySelector('[type="submit"]');
-      if (submitButton) submitButton.disabled = true;
-      try {
-        await secureAuthFlow.registerWithProfile(
-          () => registerPlayerAccount(username, email, password, "TSV Ottensheim")
-        );
-        registerForm.reset();
-        setAuthTab("login");
-        loginUsername.value = email;
-        loginPassword.value = "";
-        alert("Registrierung erfolgreich! Bitte bestätige deine E-Mail-Adresse über den zugesendeten Link.");
-      } catch (error) {
-        const diagnostic = getSafeAuthDiagnostic(error, "registration");
-        console.warn("CoachBoard Registrierungsdiagnose:", diagnostic);
-        alert(`${getLoginErrorMessage(error)}\nDiagnose: ${diagnostic.phase}: ${diagnostic.code}`);
-      } finally {
-        registrationInProgress = false;
-        if (submitButton) submitButton.disabled = false;
-      }
-      return;
-    }
-
     const formData = new FormData(registerForm);
     const username = normalizeUsername(formData.get("username"));
-    const club = String(formData.get("club") || "").trim();
-    const password = String(formData.get("password") || "").trim();
+    const email = String(formData.get("email") || "").trim().toLowerCase();
+    const password = String(formData.get("password") || "");
+    const confirmation = String(formData.get("password_confirmation") || "");
 
-    if (!username || !club || !password) {
-      alert("Bitte Benutzername, Verein und Passwort angeben.");
+    const error = getUsernameValidationError(username)
+      || (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && "Bitte eine gültige E-Mail-Adresse eingeben.")
+      || getPasswordValidationError(password)
+      || (password !== confirmation && "Die Passwörter stimmen nicht überein.");
+    if (error) {
+      setAuthStatus(error, true);
       return;
     }
 
-    const usernameError = getUsernameValidationError(username);
-    if (usernameError) {
-      alert(usernameError);
-      return;
-    }
-
-    const passwordError = getPasswordValidationError(password);
-    if (passwordError) {
-      alert(passwordError);
-      return;
-    }
-
-    await createUser(null, { username, club, role: "trainer", password });
-    await reloadApplicationData();
-
-    const createdUser = findNewestMatchingUser(username, club, "trainer");
-
-    if (createdUser) {
-      state.activeView = "library";
-      state.currentPage = 1;
-      setCurrentUser(createdUser);
-    }
-
-    registerForm.reset();
-    registerForm.querySelector('[name="club"]').value = "TSV Ottensheim";
-    setAuthTab("login");
+    await runAuthAction(async () => {
+      try {
+        await secureAuthFlow.registerWithProfile(() => registerPlayerAccount(username, email, password));
+      } catch (error) {
+        if (["registration-name", "registration-email"].includes(error.phase)
+            || error.code === "auth/email-already-in-use") {
+          prepareLogin(email);
+        }
+        throw error;
+      }
+      prepareLogin(email);
+      setAuthStatus("Konto erstellt. Bestätigungs-E-Mail bei Firebase angefordert. Prüfe auch den Spam-Ordner. Öffne den Link und melde dich danach hier an.");
+    });
   });
+
+  function prepareLogin(email) {
+    registerForm.reset();
+    setAuthTab("login");
+    loginUsername.value = email;
+    loginPassword.value = "";
+  }
 
   usernameEditForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -3042,14 +2736,12 @@ function bindEvents() {
     }
 
     if (!await requireValidSecureSession()) return;
-    const result = await updateUserProfile(state.currentUser.id, { username: newUsername });
-    if (!result) return;
+    const account = state.currentUser;
+    const result = await updateUserProfile(account.id, { username: newUsername });
+    if (!result || state.currentUser !== account) return;
 
-    if (isSecureAuthMode) {
-      state.currentUser = normalizeUser({ ...state.currentUser, username: newUsername });
-      state.users = [state.currentUser];
-    }
-    await reloadApplicationData();
+    state.currentUser = normalizeUser({ ...account, username: newUsername });
+    updateCurrentUserUI();
     state.activeView = "profile";
     render();
     alert("Benutzername erfolgreich aktualisiert.");
@@ -3083,262 +2775,19 @@ function bindEvents() {
       return;
     }
 
-    if (isSecureAuthMode) {
-      try {
-        if (!await requireValidSecureSession()) return;
-        await changeOwnPassword(currentPassword, newPassword);
-      } catch {
-        alert("Das Passwort konnte nicht geändert werden. Bitte aktuelles Passwort prüfen.");
-        return;
-      }
-    } else {
-      if (state.currentUser.password && state.currentUser.password !== currentPassword) {
-        alert("Das aktuelle Passwort ist nicht korrekt.");
-        return;
-      }
-
-      const result = await updateUserProfile(state.currentUser.id, {
-        password: newPassword
-      });
-
-      if (!result) return;
-      await reloadApplicationData();
+    try {
+      if (!await requireValidSecureSession()) return;
+      await changeOwnPassword(currentPassword, newPassword);
+      passwordEditForm.reset();
+    } catch {
+      alert("Das Passwort konnte nicht geändert werden. Bitte aktuelles Passwort prüfen.");
+      return;
     }
 
     state.activeView = "profile";
     render();
     alert("Passwort erfolgreich aktualisiert.");
   });
-
-  devRoleForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-
-    if (isSecureAuthMode) {
-      alert("Rollen werden ausschließlich serverseitig verwaltet.");
-      return;
-    }
-
-    if (!state.currentUser) {
-      alert("Kein Benutzer angemeldet.");
-      return;
-    }
-
-    const selectedRole = normalizeRole(profileRoleSelect.value);
-    const result = await updateUserProfile(state.currentUser.id, {
-      role: selectedRole
-    });
-
-    if (!result) return;
-
-    await reloadApplicationData();
-    state.activeView = "profile";
-    render();
-    alert(`Rolle wurde auf ${getRoleLabel(selectedRole)} gesetzt.`);
-  });
-
-  if (adminCreateUserForm) {
-    adminCreateUserForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-
-      if (isSecureAuthMode) {
-        alert("Die Benutzerverwaltung erfolgt über die geschützte Vereinsadministration.");
-        return;
-      }
-
-      if (!state.currentUser || normalizeRole(state.currentUser.role) !== "admin") {
-        alert("Nur Admins dürfen höhere Rollen vergeben.");
-        return;
-      }
-
-      const formData = new FormData(adminCreateUserForm);
-      const username = normalizeUsername(formData.get("username"));
-      const email = String(formData.get("email") || "").trim().toLowerCase();
-      const club = String(formData.get("club") || "").trim();
-      const role = String(formData.get("role") || "").trim();
-      const password = String(formData.get("password") || "").trim();
-
-      if (!username || !email || !club || !role || (!isSecureAuthMode && !password)) {
-        alert("Bitte alle Felder ausfüllen.");
-        return;
-      }
-
-      const usernameError = getUsernameValidationError(username);
-      if (usernameError) {
-        alert(usernameError);
-        return;
-      }
-
-      const passwordError = isSecureAuthMode ? "" : getPasswordValidationError(password);
-      if (passwordError) {
-        alert(passwordError);
-        return;
-      }
-
-      const created = await createUser(null, { username, email, club, role, password });
-      if (!created) return;
-
-      adminCreateUserForm.reset();
-      adminCreateUserForm.querySelector('[name="club"]').value = "TSV Ottensheim";
-      adminCreateUserForm.querySelector('[name="role"]').value = "spieler";
-
-      if (isSecureAuthMode) {
-        alert("Benutzer wurde angelegt. Das Passwort wird ausschließlich über Firebase Passwort-Reset gesetzt.");
-      }
-
-      await reloadApplicationData();
-      state.activeView = "profile";
-      render();
-    });
-  }
-
-  if (userManagementCreateForm) {
-    userManagementCreateForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
-
-      if (isSecureAuthMode) {
-        alert("Die Benutzerverwaltung erfolgt über die geschützte Vereinsadministration.");
-        return;
-      }
-
-      if (!state.currentUser || normalizeRole(state.currentUser.role) !== "admin") {
-        alert("Nur Admins dürfen Benutzer anlegen.");
-        return;
-      }
-
-      const formData = new FormData(userManagementCreateForm);
-      const username = normalizeUsername(formData.get("username"));
-      const email = String(formData.get("email") || "").trim().toLowerCase();
-      const club = String(formData.get("club") || "").trim();
-      const role = normalizeRole(formData.get("role"));
-      const password = String(formData.get("password") || "").trim();
-
-      if (!username || !email || !club || !role || (!isSecureAuthMode && !password)) {
-        alert("Bitte alle Felder ausfüllen.");
-        return;
-      }
-
-      const usernameError = getUsernameValidationError(username);
-      if (usernameError) {
-        alert(usernameError);
-        return;
-      }
-
-      const passwordError = isSecureAuthMode ? "" : getPasswordValidationError(password);
-      if (passwordError) {
-        alert(passwordError);
-        return;
-      }
-
-      const created = await createUser(null, { username, email, club, role, password });
-      if (!created) return;
-
-      userManagementCreateForm.reset();
-      userManagementCreateForm.querySelector('[name="club"]').value = "TSV Ottensheim";
-      userManagementCreateForm.querySelector('[name="role"]').value = "spieler";
-
-      await reloadApplicationData();
-      state.activeView = "user-management";
-      render();
-
-      alert(isSecureAuthMode
-        ? "Benutzer wurde angelegt. Das Passwort wird ausschließlich über Firebase Passwort-Reset gesetzt."
-        : "Benutzer wurde angelegt.");
-    });
-  }
-
-  if (userManagementTableWrap) {
-    userManagementTableWrap.addEventListener("click", async (event) => {
-      if (isSecureAuthMode) return;
-
-      const saveButton = event.target.closest(".user-save-btn");
-      const deleteButton = event.target.closest(".user-delete-btn");
-
-      if (!saveButton && !deleteButton) return;
-
-      if (!state.currentUser || normalizeRole(state.currentUser.role) !== "admin") {
-        alert("Nur Admins dürfen Benutzer verwalten.");
-        return;
-      }
-
-      const userId = saveButton?.dataset.userId || deleteButton?.dataset.userId;
-      const user = state.users.find((item) => item.id === userId);
-
-      if (!user) {
-        alert("Benutzer nicht gefunden.");
-        return;
-      }
-
-      if (deleteButton) {
-        if (state.currentUser.id === user.id) {
-          alert("Du kannst deinen eigenen Account nicht löschen.");
-          return;
-        }
-
-        const confirmed = window.confirm(`Soll der Benutzer "${user.username}" wirklich gelöscht werden?`);
-
-        if (!confirmed) return;
-
-        const result = await deleteUser(isSecureAuthMode ? user.uid : user.id);
-
-        if (!result) return;
-
-        await reloadApplicationData();
-        state.activeView = "user-management";
-        render();
-
-        alert("Benutzer wurde gelöscht.");
-        return;
-      }
-
-      if (saveButton) {
-        const clubInput = userManagementTableWrap.querySelector(`.user-club-input[data-user-id="${userId}"]`);
-        const roleSelect = userManagementTableWrap.querySelector(`.user-role-select[data-user-id="${userId}"]`);
-        const passwordInput = userManagementTableWrap.querySelector(`.user-password-input[data-user-id="${userId}"]`);
-
-        const selectedClub = String(clubInput?.value || "").trim();
-        const selectedRole = normalizeRole(roleSelect?.value);
-        const newPassword = String(passwordInput?.value || "").trim();
-
-        if (!selectedClub) {
-          alert("Der Verein darf nicht leer sein.");
-          return;
-        }
-
-        const payload = {
-          club: selectedClub,
-          role: selectedRole
-        };
-
-        if (isSecureAuthMode) payload.uid = user.uid;
-
-        if (newPassword) {
-          const passwordError = getPasswordValidationError(newPassword);
-          if (passwordError) {
-            alert(passwordError);
-            return;
-          }
-
-          payload.password = newPassword;
-        }
-
-        const result = await updateUserProfile(user.id, payload);
-
-        if (!result) return;
-
-        await reloadApplicationData();
-
-        if (state.currentUser && normalizeRole(state.currentUser.role) === "admin") {
-          state.activeView = "user-management";
-        } else {
-          state.activeView = "library";
-        }
-
-        render();
-
-        alert("Benutzer wurde aktualisiert.");
-      }
-    });
-  }
 
   mobileMenuToggle?.addEventListener("click", toggleMobileMenu);
   mobileMenuBackdrop?.addEventListener("click", closeMobileMenu);
@@ -3382,21 +2831,22 @@ function bindEvents() {
     profilePictureInput.value = "";
     if (!file || !state.currentUser) return;
 
-    const previousAvatar = state.currentUser.avatarData;
+    const account = state.currentUser;
     profilePictureSelectBtn.disabled = true;
     profilePictureRemoveBtn.disabled = true;
     setProfilePictureStatus("Bild wird verarbeitet …");
     try {
       const avatarData = await prepareAvatarData(file);
+      if (state.currentUser !== account) return;
       if (!await requireValidSecureSession()) throw new Error("Die Sitzung ist nicht mehr gültig. Bitte erneut anmelden.");
-      const result = await updateUserProfile(state.currentUser.id, { avatarData });
+      const result = await updateUserProfile(account.id, { avatarData });
+      if (state.currentUser !== account) return;
       if (!result) throw new Error("Das Profilbild konnte nicht gespeichert werden.");
       state.currentUser = normalizeUser({ ...state.currentUser, avatarData });
-      state.users = state.users.map((user) => user.id === state.currentUser.id ? state.currentUser : user);
       updateCurrentUserUI();
       setProfilePictureStatus("Profilbild wurde gespeichert.", "success");
     } catch (error) {
-      state.currentUser.avatarData = previousAvatar;
+      if (state.currentUser !== account) return;
       updateCurrentUserUI();
       setProfilePictureStatus(error?.message || "Das Profilbild konnte nicht verarbeitet werden.", "error");
     } finally {
@@ -3412,10 +2862,11 @@ function bindEvents() {
     setProfilePictureStatus("Profilbild wird entfernt …");
     try {
       if (!await requireValidSecureSession()) throw new Error("Die Sitzung ist nicht mehr gültig. Bitte erneut anmelden.");
-      const result = await updateUserProfile(state.currentUser.id, { avatarData: null });
+      const account = state.currentUser;
+      const result = await updateUserProfile(account.id, { avatarData: null });
+      if (state.currentUser !== account) return;
       if (!result) throw new Error("Das Profilbild konnte nicht entfernt werden.");
       state.currentUser = normalizeUser({ ...state.currentUser, avatarData: "" });
-      state.users = state.users.map((user) => user.id === state.currentUser.id ? state.currentUser : user);
       updateCurrentUserUI();
       setProfilePictureStatus("Profilbild wurde entfernt.", "success");
     } catch (error) {
@@ -3719,10 +3170,8 @@ function bindEvents() {
       sketch_preview_url: trainingSketchPreviewUrl,
       created_by_user_id: existingTraining?.created_by_user_id || state.currentUser.id,
       created_by_username: existingTraining?.created_by_username || state.currentUser.username,
-      created_by_auth_uid: isSecureAuthMode
-        ? existingTraining?.created_by_auth_uid
-          || (editingId ? "" : state.currentUser.authUid || state.currentUser.uid || "")
-        : existingTraining?.created_by_auth_uid || "",
+      created_by_auth_uid: existingTraining?.created_by_auth_uid
+        || (editingId ? "" : state.currentUser.authUid || state.currentUser.uid || ""),
       created_at: existingTraining?.created_at || null
     };
 
@@ -3754,16 +3203,12 @@ function bindEvents() {
   logoutBtn.addEventListener("click", async () => {
     closeMobileMenu();
     resetTrainingCreateForm();
-    if (isSecureAuthMode) {
-      try {
-        await secureAuthFlow.logout();
-      } catch (error) {
-        console.warn("CoachBoard Logout-Diagnose:", getSafeAuthDiagnostic(error, "sign-out"));
-      } finally {
-        clearAuthenticatedData();
-      }
-    } else {
-      setCurrentUser(null);
+    try {
+      await secureAuthFlow.logout();
+    } catch (error) {
+      console.warn("CoachBoard Logout-Diagnose:", getSafeAuthDiagnostic(error, "sign-out"));
+    } finally {
+      clearAuthenticatedData();
     }
     setAuthTab("login");
     loginUsername.value = "";

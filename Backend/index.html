@@ -14,11 +14,13 @@
       <p>Trainingsdatenbank</p>
     </div>
 
+    <p id="login-auth-note" class="auth-note"></p>
     <div class="auth-tabs">
       <button class="auth-tab is-active" type="button" data-auth-tab="login">Anmelden</button>
       <button id="register-tab" class="auth-tab is-hidden" type="button" data-auth-tab="register">Registrieren</button>
     </div>
 
+    <p id="auth-status" class="auth-note" role="status" aria-live="polite"></p>
     <div id="auth-login-panel">
       <form id="login-form" class="auth-form">
         <label class="field">
@@ -41,12 +43,9 @@
                   type="password"
                   placeholder="Passwort eingeben"
                   autocomplete="current-password"
+                  required
           />
         </label>
-
-        <p id="login-auth-note" class="auth-note">
-          Sichere Anmeldung mit E-Mail-Adresse und Firebase Authentication.
-        </p>
 
         <button class="btn btn--primary btn--full btn--large" type="submit">
           Anmelden
@@ -114,9 +113,9 @@
         </label>
 
         <p class="auth-note">
-          Nach der Registrierung erhältst du eine Bestätigungs-E-Mail. Erst nach der Bestätigung kannst du
-          dich anmelden und die Bibliothek öffnen. Trainer- und Administratorrechte werden ausschließlich
-          administrativ vergeben.
+          Du registrierst dich als Spieler. Wir fordern bei Firebase eine Bestätigungs-E-Mail an.
+          Öffne den Link und melde dich danach hier an. Bei einem abgelaufenen Link kannst du
+          unter „Anmelden“ eine neue Bestätigungs-E-Mail anfordern.
         </p>
 
         <button class="btn btn--primary btn--full btn--large" type="submit">
@@ -716,64 +715,8 @@
           <h2>Benutzer verwalten</h2>
         </header>
 
-        <section class="card admin-card">
-          <h3 class="editor-card__title">Neuen Benutzer anlegen</h3>
-
-          <form id="user-management-create-form" class="form-grid admin-form">
-            <label class="field">
-              <span class="field__label">Benutzername</span>
-              <input class="field__control" type="text" name="username" placeholder="Name" maxlength="80" required />
-            </label>
-
-            <label class="field">
-              <span class="field__label">E-Mail</span>
-              <input class="field__control" type="email" name="email" placeholder="name@example.com" required />
-            </label>
-
-            <label class="field">
-              <span class="field__label">Verein</span>
-              <input
-                      class="field__control"
-                      type="text"
-                      name="club"
-                      value="TSV Ottensheim"
-                      placeholder="Verein"
-                      required
-              />
-            </label>
-
-            <label class="field">
-              <span class="field__label">Rolle</span>
-              <select class="field__control" name="role" required>
-                <option value="spieler">Spieler</option>
-                <option value="trainer">Trainer</option>
-                <option value="admin">Admin</option>
-              </select>
-            </label>
-
-            <label class="field">
-              <span class="field__label">Passwort</span>
-              <input
-                      class="field__control"
-                      type="password"
-                      name="password"
-                      placeholder="Startpasswort"
-                      required
-              />
-            </label>
-
-            <div class="editor-actions field--span-2">
-              <button class="btn btn--primary" type="submit">Benutzer anlegen</button>
-            </div>
-          </form>
-        </section>
-
         <section class="table-block">
-          <h3 class="table-block__title">Vorhandene Benutzer</h3>
-          <p class="table-block__hint">
-            Admins können hier Rollen und Vereinszuordnungen ändern.
-          </p>
-
+          <h3 class="table-block__title">Konten und Rollen</h3>
           <div id="user-management-table-wrap" class="table-card"></div>
         </section>
       </section>
@@ -846,80 +789,6 @@
               </button>
             </div>
           </div>
-        </section>
-
-
-        <section id="dev-role-section" class="card settings-card is-hidden">
-          <h3 class="editor-card__title">Rollenumschaltung</h3>
-          <form id="dev-role-form" class="settings-form">
-            <label class="field">
-              <span class="field__label">Rolle auswählen</span>
-              <select id="profile-role-select" class="field__control">
-                <option value="admin">Admin</option>
-                <option value="trainer">Trainer</option>
-                <option value="spieler">Spieler</option>
-              </select>
-            </label>
-
-            <div class="editor-actions editor-actions--profile">
-              <button class="btn btn--primary" type="submit">Rolle speichern</button>
-            </div>
-          </form>
-        </section>
-
-        <section id="admin-user-section" class="card admin-card is-hidden">
-          <h3 class="editor-card__title">Benutzer mit Rolle anlegen</h3>
-          <p class="admin-card__copy">
-            Admins können hier neue Benutzer inklusive Rolle erstellen.
-          </p>
-
-          <form id="admin-create-user-form" class="form-grid admin-form">
-            <label class="field">
-              <span class="field__label">Benutzername</span>
-              <input class="field__control" type="text" name="username" placeholder="Name" maxlength="80" required />
-            </label>
-
-            <label class="field">
-              <span class="field__label">E-Mail</span>
-              <input class="field__control" type="email" name="email" placeholder="name@example.com" required />
-            </label>
-
-            <label class="field">
-              <span class="field__label">Verein</span>
-              <input
-                      class="field__control"
-                      type="text"
-                      name="club"
-                      value="TSV Ottensheim"
-                      placeholder="Verein"
-                      required
-              />
-            </label>
-
-            <label class="field">
-              <span class="field__label">Rolle</span>
-              <select class="field__control" name="role" required>
-                <option value="spieler">Spieler</option>
-                <option value="trainer">Trainer</option>
-                <option value="admin">Admin</option>
-              </select>
-            </label>
-
-            <label class="field">
-              <span class="field__label">Passwort</span>
-              <input
-                      class="field__control"
-                      type="password"
-                      name="password"
-                      placeholder="Passwort"
-                      required
-              />
-            </label>
-
-            <div class="admin-form__actions">
-              <button class="btn btn--primary" type="submit">Benutzer erstellen</button>
-            </div>
-          </form>
         </section>
       </section>
 

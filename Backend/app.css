@@ -1066,6 +1066,24 @@ button {
     gap: 16px;
 }
 
+#login-auth-note:not(:empty),
+#auth-status:not(:empty) {
+    margin-bottom: 16px;
+}
+
+#auth-status:not(:empty),
+#login-auth-note.preview {
+    color: #134669;
+    background: #edf6fc;
+    padding: 12px;
+    border-radius: 8px;
+}
+
+#auth-status.error:not(:empty) {
+    color: #86252e;
+    background: #fff1f2;
+}
+
 .auth-note {
     margin: -2px 0 0;
     color: #607487;

@@ -10,7 +10,7 @@ service cloud.firestore {
 
     function hasTrustedAccess() {
       return signedIn()
-        && (request.auth.token.email_verified == true
+        && (request.auth.token.get("email_verified", false) == true
           || request.auth.token.get("legacy_verified", false) == true);
     }
 
@@ -46,13 +46,6 @@ service cloud.firestore {
         && request.auth.uid == resource.data.uid;
     }
 
-    function ownsUnverifiedRegistrationProfile(userId) {
-      return isClaimlessSelfRegistration(userId)
-        && "uid" in resource.data
-        && request.auth.uid == resource.data.uid
-        && hasNoStoredPassword(resource.data);
-    }
-
     function validUsername(data) {
       return data.username is string
         && data.username.size() > 0
@@ -85,8 +78,8 @@ service cloud.firestore {
       return signedIn()
         && userId == request.auth.uid
         && request.auth.token.email is string
-        && request.auth.token.get("role", "") == ""
-        && request.auth.token.get("profile_id", "") == "";
+        && request.auth.token.get("email_verified", false) == true
+        && !request.auth.token.keys().hasAny(["role", "profile_id", "legacy_verified"]);
     }
 
     function validSelfRegisteredPlayer(userId) {
@@ -123,7 +116,6 @@ service cloud.firestore {
       // Legacy-Dokumente mit Passwortfeld bleiben auch für den Besitzer gesperrt.
       allow get: if (isClaimlessSelfRegistration(userId)
           && !exists(/databases/$(database)/documents/users/$(userId)))
-        || ownsUnverifiedRegistrationProfile(userId)
         || (hasNoStoredPassword(resource.data) && ownsProfile(userId));
       // Collection-Queries können Felder nicht redigieren. Bis alle Legacy-
       // Passwortfelder entfernt sind, erfolgt Admin-Auflistung nur serverseitig.

@@ -1,23 +1,18 @@
 import { initializeApp, deleteApp } from "firebase/app";
-import { auth, db, firebaseConfig, isLocalAuthTestMode } from "./firebase.js";
-import { LOCAL_AUTH_HOST, LOCAL_AUTH_PORT } from "./localAuthTestMode.js";
+import { auth, createAppAuth, firebaseConfig } from "./firebase.js";
 import {
   signInWithEmailAndPassword,
   signOut,
   updatePassword,
   createUserWithEmailAndPassword,
-  connectAuthEmulator,
   sendPasswordResetEmail,
   sendEmailVerification,
   EmailAuthProvider,
   reauthenticateWithCredential,
   onIdTokenChanged,
   getIdTokenResult,
-  reload,
-  updateProfile,
-  getAuth
+  updateProfile
 } from "firebase/auth";
-import { doc, getDoc, setDoc } from "firebase/firestore";
 import { getUsernameValidationError, normalizeUsername } from "./usernameValidation.js";
 
 // Beobachtet, ob sich der Login-Zustand ändert
@@ -42,28 +37,19 @@ export async function validateCurrentSession() {
     });
   }
   try {
-    return await getIdTokenResult(user, true);
+    const token = await getIdTokenResult(user, true);
+    if (user !== auth.currentUser || !validateVerifiedEmail(user, token.claims)) {
+      throw Object.assign(new Error("Die Sitzung ist nicht mehr gültig."), { code: "auth/invalid-user-token" });
+    }
+    return token;
   } catch (error) {
     throw markFirebasePhase(error, "token-refresh");
   }
 }
 
-export async function validateVerifiedEmail(user = auth.currentUser) {
-  if (!user) {
-    throw Object.assign(new Error("Keine aktive Firebase-Sitzung."), {
-      code: "auth/no-current-user"
-    });
-  }
-
-  try {
-    await reload(user);
-    const token = await getIdTokenResult(user, true);
-    const emailIsVerified = user.emailVerified === true && token.claims?.email_verified === true;
-    const hasLegacyProtection = token.claims?.legacy_verified === true;
-    return emailIsVerified || hasLegacyProtection;
-  } catch (error) {
-    throw markFirebasePhase(error, "email-verification-check");
-  }
+export function validateVerifiedEmail(user, claims) {
+  return claims?.legacy_verified === true
+    || (user.emailVerified === true && claims?.email_verified === true);
 }
 
 function markFirebasePhase(error, phase) {
@@ -88,110 +74,67 @@ function markFirebasePhase(error, phase) {
   });
 }
 
-// Erstellt einen Auth-Account in einer zweiten Firebase-App, damit der aktuell
-// angemeldete Admin im Browser nicht versehentlich ausgeloggt/ersetzt wird.
-export async function createAuthAccount(email, password) {
-  const appName = `user-create-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const secondaryApp = initializeApp(firebaseConfig, appName);
-  const secondaryAuth = getAuth(secondaryApp);
-  if (isLocalAuthTestMode) {
-    connectAuthEmulator(secondaryAuth, `http://${LOCAL_AUTH_HOST}:${LOCAL_AUTH_PORT}`, { disableWarnings: true });
+const verificationRequests = new Map();
+
+async function requestVerification(user) {
+  const key = `coachboard:verify:${firebaseConfig.projectId}:${user.uid}`;
+  let lastRequest = verificationRequests.get(key) || 0;
+  try {
+    lastRequest = Math.max(lastRequest, Number(localStorage.getItem(key)) || 0);
+  } catch {
+    // Ohne Browserspeicher gilt die Wartezeit weiterhin in diesem Tab.
+  }
+  if (Date.now() - lastRequest < 60_000) {
+    throw Object.assign(new Error("Bitte warte eine Minute."), { code: "verification/cooldown" });
   }
 
+  // Firebase übernimmt die Aktion auf seiner gehosteten Seite. Keine fremde Rücksprung-URL.
+  await sendEmailVerification(user);
+  const now = Date.now();
+  verificationRequests.set(key, now);
   try {
-    const credential = await createUserWithEmailAndPassword(secondaryAuth, email, password);
-    return credential.user.uid;
-  } finally {
-    await signOut(secondaryAuth).catch(() => {});
-    await deleteApp(secondaryApp).catch(() => {});
+    localStorage.setItem(key, String(now));
+  } catch {
+    // Eine abgelehnte Speicherung macht den Versandaufruf nicht rückgängig.
   }
 }
 
-// Selbstregistrierung erzeugt ein claimloses Auth-Konto und genau dessen
-// eigenes, streng begrenztes Spielerprofil.
-export async function registerPlayerAccount(username, email, password, club = "TSV Ottensheim") {
+export async function registerPlayerAccount(username, email, password) {
+  const displayName = normalizeUsername(username);
+  const usernameError = getUsernameValidationError(displayName);
+  if (usernameError) {
+    throw Object.assign(new Error(usernameError), { code: "registration/invalid-username" });
+  }
+
+  let phase = "registration";
   try {
-    const normalizedUsername = normalizeUsername(username);
-    const usernameError = getUsernameValidationError(normalizedUsername);
-    if (usernameError) {
-      throw Object.assign(new Error(usernameError), { code: "registration/invalid-username" });
-    }
-
-    let credential;
-    try {
-      credential = await createUserWithEmailAndPassword(auth, email, password);
-    } catch (error) {
-      if (error?.code !== "auth/email-already-in-use") throw error;
-      credential = await signInWithEmailAndPassword(auth, email, password);
-    }
-
-    const user = credential.user;
-    const authenticatedEmail = String(user.email || "").trim().toLowerCase();
-    if (!authenticatedEmail) {
-      throw Object.assign(new Error("Das Auth-Konto besitzt keine E-Mail-Adresse."), {
-        code: "auth/missing-email"
-      });
-    }
-
-    await reload(user);
-    if (user.emailVerified) {
-      throw Object.assign(new Error("Dieses Konto ist bereits bestätigt. Bitte melde dich an."), {
-        code: "auth/email-already-verified"
-      });
-    }
-
-    await updateProfile(user, { displayName: normalizedUsername });
-    const profileRef = doc(db, "users", user.uid);
-    const existing = await getDoc(profileRef);
-    if (existing.exists()) {
-      const profile = existing.data();
-      if (profile.uid !== user.uid
-          || String(profile.email || "").trim().toLowerCase() !== authenticatedEmail
-          || profile.role !== "spieler") {
-        throw Object.assign(new Error("Das vorhandene Profil ist nicht sicher zuordenbar."), {
-          code: "registration/profile-conflict"
-        });
-      }
-    } else {
-      await setDoc(profileRef, {
-        uid: user.uid,
-        email: authenticatedEmail,
-        username: normalizedUsername,
-        club: String(club || "").trim(),
-        role: "spieler"
-      });
-    }
-
-    await sendEmailVerification(user);
-
-    return Object.freeze({ uid: user.uid, user, role: "spieler", verificationRequired: true });
+    const { user } = await createUserWithEmailAndPassword(auth, email, password);
+    phase = "registration-name";
+    await updateProfile(user, { displayName });
+    phase = "registration-email";
+    await requestVerification(user);
+    return Object.freeze({ uid: user.uid, user, verificationRequired: true });
   } catch (error) {
-    throw markFirebasePhase(error, "registration");
+    throw markFirebasePhase(error, phase);
   }
 }
 
+// Der erneute Versand darf keine Sitzung in der Trainingsdatenbank öffnen.
 export async function resendVerificationEmail(email, password) {
-  const appName = `verification-resend-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const secondaryApp = initializeApp(firebaseConfig, appName);
-  const secondaryAuth = getAuth(secondaryApp);
-  if (isLocalAuthTestMode) {
-    connectAuthEmulator(secondaryAuth, `http://${LOCAL_AUTH_HOST}:${LOCAL_AUTH_PORT}`, { disableWarnings: true });
-  }
-
+  const app = initializeApp(firebaseConfig, "verification-resend");
+  const secondaryAuth = createAppAuth(app);
   try {
-    const credential = await signInWithEmailAndPassword(secondaryAuth, email, password);
-    await reload(credential.user);
-    if (credential.user.emailVerified) {
-      throw Object.assign(new Error("Die E-Mail-Adresse ist bereits bestätigt. Du kannst dich anmelden."), {
-        code: "auth/email-already-verified"
-      });
+    const { user } = await signInWithEmailAndPassword(secondaryAuth, email, password);
+    const { claims } = await getIdTokenResult(user, true);
+    if (user.emailVerified || claims.email_verified === true || claims.legacy_verified === true) {
+      throw Object.assign(new Error("Keine Bestätigung erforderlich."), { code: "auth/email-already-verified" });
     }
-    await sendEmailVerification(credential.user);
+    await requestVerification(user);
   } catch (error) {
     throw markFirebasePhase(error, "verification-resend");
   } finally {
     await signOut(secondaryAuth).catch(() => {});
-    await deleteApp(secondaryApp).catch(() => {});
+    await deleteApp(app).catch(() => {});
   }
 }
 
@@ -220,27 +163,4 @@ export async function sendResetMailToEmail(email) {
   }
 
   await sendPasswordResetEmail(auth, email);
-}
-
-// Sendet eine Verifikationsmail an den aktuell eingeloggten User
-export async function sendOwnVerificationEmail() {
-  const user = auth.currentUser;
-
-  if (!user) {
-    throw new Error("Kein Benutzer eingeloggt.");
-  }
-
-  await sendEmailVerification(user);
-}
-
-// Lädt den User neu von Firebase und prüft dann emailVerified
-export async function getOwnEmailVerificationStatus() {
-  const user = auth.currentUser;
-
-  if (!user) {
-    return false;
-  }
-
-  await reload(user);
-  return user.emailVerified;
 }

@@ -43,13 +43,13 @@ async function registerUnverifiedPlayer(email, password) {
     email,
     email_verified: false
   }).firestore();
-  await setDoc(doc(db, "users", uid), {
+  await assertFails(setDoc(doc(db, "users", uid), {
     uid,
     email,
     username: "verification-player",
     club: "TSV Ottensheim",
     role: "spieler"
-  });
+  }));
   await sendEmailVerification(credential.user);
   return credential.user;
 }
@@ -85,7 +85,11 @@ test("Bestätigung aktiviert den Login als Spieler und den lesenden Firestore-Zu
   assert.equal(token.claims.email_verified, true);
   assert.equal(Object.hasOwn(token.claims, "role"), false);
   const verifiedDb = harness.testEnv.authenticatedContext(credential.user.uid, token.claims).firestore();
+  await assertSucceeds(setDoc(doc(verifiedDb, "users", user.uid), {
+    uid: user.uid, email, username: "Anna Maria", club: "TSV Ottensheim", role: "spieler"
+  }));
   await assertSucceeds(getDocs(collection(verifiedDb, "trainings")));
+  await assertSucceeds(getDocs(collection(verifiedDb, "exercises")));
 });
 
 test("Bestätigungs-E-Mail kann erneut versendet werden", async () => {
