@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   PRODUCTION_AUTH_ENABLED,
-  resolveProductionAuthMode
+  VERCEL_TEST_PREVIEW_HOST,
+  resolveProductionAuthMode,
+  resolveVercelTestPreviewMode
 } from "../../Backend/productionAuthMode.js";
 
-test("produktiver Auth-Modus ist im Release ausschließlich auf der Vereinsdomain aktiv", () => {
+test("produktiver Auth-Modus ist im Release ausschließlich auf freigegebenen Domains aktiv", () => {
   assert.equal(PRODUCTION_AUTH_ENABLED, true);
   assert.equal(resolveProductionAuthMode({
     protocol: "https:",
@@ -24,7 +26,7 @@ test("URL-Parameter und fremde Hosts können den Produktionsmodus nicht aktivier
   }
 });
 
-test("die Release-Freigabe bleibt auf HTTPS und die Vereinsdomain begrenzt", () => {
+test("die Release-Freigabe bleibt auf HTTPS und explizite Hosts begrenzt", () => {
   assert.equal(resolveProductionAuthMode({
     protocol: "https:",
     hostname: "tsv-trainingsplatz.at"
@@ -41,4 +43,31 @@ test("die Release-Freigabe bleibt auf HTTPS und die Vereinsdomain begrenzt", () 
     protocol: "http:",
     hostname: "tsv-trainingsplatz.at"
   }, true), false);
+});
+
+test("die konkrete Vercel-Test-Preview aktiviert ausschließlich über HTTPS den sicheren Modus", () => {
+  assert.equal(resolveProductionAuthMode({
+    protocol: "https:",
+    hostname: VERCEL_TEST_PREVIEW_HOST
+  }), true);
+  assert.equal(resolveVercelTestPreviewMode({
+    protocol: "https:",
+    hostname: VERCEL_TEST_PREVIEW_HOST.toUpperCase()
+  }), true);
+  assert.equal(resolveProductionAuthMode({
+    protocol: "http:",
+    hostname: VERCEL_TEST_PREVIEW_HOST
+  }), false);
+});
+
+test("andere Vercel-Deployments und ähnlich benannte Domains bleiben gesperrt", () => {
+  for (const hostname of [
+    "tsv-trainingsplatz.vercel.app",
+    "tsv-trainingsplatz-git-main-tsv-trainingsplatz-s-projects.vercel.app",
+    `evil-${VERCEL_TEST_PREVIEW_HOST}`,
+    `${VERCEL_TEST_PREVIEW_HOST}.example.invalid`
+  ]) {
+    assert.equal(resolveProductionAuthMode({ protocol: "https:", hostname }), false);
+    assert.equal(resolveVercelTestPreviewMode({ protocol: "https:", hostname }), false);
+  }
 });

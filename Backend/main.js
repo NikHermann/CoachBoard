@@ -19,14 +19,17 @@ import {
   sendResetMailToEmail
 } from "./authService.js";
 import { isLocalAuthTestMode } from "./localAuthTestMode.js";
-import { isProductionAuthMode } from "./productionAuthMode.js";
+import {
+  isProductionAuthMode,
+  isVercelTestPreviewMode
+} from "./productionAuthMode.js";
 import { isValidAvatarData, prepareAvatarData } from "./avatarUtils.js";
 import { getUsernameValidationError, normalizeUsername } from "./usernameValidation.js";
 
 const isSecureAuthMode = isLocalAuthTestMode || isProductionAuthMode;
+const isSecureRegistrationAllowed = isLocalAuthTestMode || !isVercelTestPreviewMode;
 
 const STORAGE_KEY = "coachboardCurrentUserId";
-let initialDataLoadPromise = null;
 let loginInProgress = false;
 let passwordResetInProgress = false;
 let verificationResendInProgress = false;
@@ -2668,7 +2671,7 @@ async function handleSecureAuthState(authState) {
 }
 
 function activateSecureAuthMode() {
-  registerTab?.classList.remove("is-hidden");
+  registerTab?.classList.toggle("is-hidden", !isSecureRegistrationAllowed);
   passwordResetBtn?.classList.remove("is-hidden");
   verificationResendBtn?.classList.remove("is-hidden");
   loginIdentifierLabel.textContent = "E-Mail-Adresse";
@@ -2677,7 +2680,9 @@ function activateSecureAuthMode() {
   loginUsername.autocomplete = "email";
   loginAuthNote.textContent = isLocalAuthTestMode
     ? "Lokaler sicherer Testmodus: Anmeldung ausschließlich über Firebase Authentication."
-    : "Sichere Anmeldung mit E-Mail-Adresse und Firebase Authentication.";
+    : isVercelTestPreviewMode
+      ? "Geschützte Test-Preview: Anmeldung verwendet echte Konten aus coachboarddb. Registrierung ist deaktiviert."
+      : "Sichere Anmeldung mit E-Mail-Adresse und Firebase Authentication.";
 
   [adminCreateUserForm, userManagementCreateForm].forEach((form) => {
     const passwordInput = form?.querySelector('[name="password"]');
@@ -2835,11 +2840,16 @@ function bindEvents() {
   loginForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
-    const enteredUsername = String(loginUsername.value || "").trim();
+    if (!isSecureAuthMode) {
+      alert("Diese Domain ist für die Anmeldung nicht freigegeben.");
+      return;
+    }
+
+    const enteredEmail = String(loginUsername.value || "").trim();
     const enteredPassword = String(loginPassword.value || "");
 
-    if (!enteredUsername) {
-      alert(isSecureAuthMode ? "Bitte E-Mail-Adresse eingeben." : "Bitte Benutzernamen eingeben.");
+    if (!enteredEmail) {
+      alert("Bitte E-Mail-Adresse eingeben.");
       return;
     }
 
@@ -2850,49 +2860,12 @@ function bindEvents() {
     loginInProgress = true;
 
     try {
-      if (isSecureAuthMode) {
-        await secureAuthFlow.loginWithEmail(enteredUsername, enteredPassword);
-        loginPassword.value = "";
-        return;
-      }
-
-      let dataLoaded = initialDataLoadPromise ? await initialDataLoadPromise : false;
-
-      if (!dataLoaded) {
-        initialDataLoadPromise = loadAll({ applyRoute: true });
-        dataLoaded = await initialDataLoadPromise;
-      }
-
-      if (!dataLoaded) {
-        alert("Benutzerdaten konnten nicht geladen werden. Bitte versuche es erneut.");
-        return;
-      }
-
-      const matchedUser = state.users.find((user) => user.username === enteredUsername);
-
-      if (!matchedUser) {
-        alert("Benutzername nicht gefunden.");
-        return;
-      }
-
-      if (matchedUser.password && matchedUser.password !== enteredPassword) {
-        alert("Das Passwort ist nicht korrekt.");
-        return;
-      }
-
-      state.activeView = "library";
-      state.currentPage = 1;
-      loginUsername.value = "";
+      await secureAuthFlow.loginWithEmail(enteredEmail, enteredPassword);
       loginPassword.value = "";
-      setCurrentUser(matchedUser);
     } catch (error) {
-      if (isSecureAuthMode) {
-        const diagnostic = getSafeAuthDiagnostic(error, "sign-in");
-        console.warn("CoachBoard Auth-Diagnose:", diagnostic);
-        alert(`${getLoginErrorMessage(error)}\nDiagnose: ${diagnostic.phase}: ${diagnostic.code}`);
-      } else {
-        throw error;
-      }
+      const diagnostic = getSafeAuthDiagnostic(error, "sign-in");
+      console.warn("CoachBoard Auth-Diagnose:", diagnostic);
+      alert(`${getLoginErrorMessage(error)}\nDiagnose: ${diagnostic.phase}: ${diagnostic.code}`);
     } finally {
       loginInProgress = false;
     }
@@ -2959,6 +2932,11 @@ function bindEvents() {
     event.preventDefault();
 
     if (isSecureAuthMode) {
+      if (!isSecureRegistrationAllowed) {
+        setAuthTab("login");
+        alert("Registrierungen sind auf dieser Test-Preview deaktiviert, da sie produktive Firebase-Konten anlegen würden.");
+        return;
+      }
       if (registrationInProgress) return;
 
       const formData = new FormData(registerForm);
@@ -3821,5 +3799,8 @@ setAuthTab("login");
 if (isSecureAuthMode) {
   activateSecureAuthMode();
 } else {
-  initialDataLoadPromise = loadAll({ applyRoute: true });
+  clearAuthenticatedData();
+  loginUsername.disabled = true;
+  loginPassword.disabled = true;
+  loginAuthNote.textContent = "Diese Domain ist für CoachBoard nicht freigegeben. Firebase-Zugriffe wurden blockiert.";
 }

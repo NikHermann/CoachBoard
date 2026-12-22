@@ -16,19 +16,19 @@
 
     <div class="auth-tabs">
       <button class="auth-tab is-active" type="button" data-auth-tab="login">Anmelden</button>
-      <button id="register-tab" class="auth-tab" type="button" data-auth-tab="register">Registrieren</button>
+      <button id="register-tab" class="auth-tab is-hidden" type="button" data-auth-tab="register">Registrieren</button>
     </div>
 
     <div id="auth-login-panel">
       <form id="login-form" class="auth-form">
         <label class="field">
-          <span id="login-identifier-label" class="field__label">Benutzername</span>
+          <span id="login-identifier-label" class="field__label">E-Mail-Adresse</span>
           <input
                   id="login-username"
                   class="field__control"
-                  type="text"
-                  placeholder="Benutzernamen eingeben"
-                  autocomplete="username"
+                  type="email"
+                  placeholder="E-Mail-Adresse eingeben"
+                  autocomplete="email"
                   required
           />
         </label>
@@ -45,7 +45,7 @@
         </label>
 
         <p id="login-auth-note" class="auth-note">
-          Bitte mit Benutzername und Passwort anmelden.
+          Sichere Anmeldung mit E-Mail-Adresse und Firebase Authentication.
         </p>
 
         <button class="btn btn--primary btn--full btn--large" type="submit">
