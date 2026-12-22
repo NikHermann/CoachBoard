@@ -44,6 +44,14 @@ function normalizeText(value, field, maxLength = 200) {
   return normalized;
 }
 
+function normalizeUsername(value) {
+  const normalized = String(value || "").trim().replace(/\s+/gu, " ");
+  if (!normalized || normalized.length > 80) {
+    throw new AdminProvisioningError("invalid-profile-data", "UngÃ¼ltiges Profilfeld: username.");
+  }
+  return normalized;
+}
+
 function lockId(kind, value) {
   return `${kind}_${createHash("sha256").update(value).digest("hex")}`;
 }
@@ -196,7 +204,7 @@ function createAdminProvisioningService({ auth, firestore, fieldValue, hooks = {
     await assertAdminCaller(caller);
     const email = normalizeEmail(input?.email);
     const role = normalizeRole(input?.role || "spieler");
-    const username = normalizeText(input?.username, "username");
+    const username = normalizeUsername(input?.username);
     const club = normalizeText(input?.club, "club");
     const operationId = randomUUID();
     const emailLock = lockId("email", email);
@@ -250,7 +258,7 @@ function createAdminProvisioningService({ auth, firestore, fieldValue, hooks = {
     }
     const uid = normalizeProfileId(input?.uid);
     const role = normalizeRole(input?.role || "spieler");
-    const username = normalizeText(input?.username, "username", 80);
+    const username = normalizeUsername(input?.username);
     const club = normalizeText(input?.club, "club", 120);
     const operationId = randomUUID();
     const profileId = uid;
@@ -440,7 +448,7 @@ function createAdminProvisioningService({ auth, firestore, fieldValue, hooks = {
     if (!uid) throw new AdminProvisioningError("invalid-uid", "Ungültige Auth-UID.");
     const target = await auth.getUser(uid);
     const { profileId, profile } = await getProfileForUser(target);
-    const username = input?.username === undefined ? profile.username : normalizeText(input.username, "username");
+    const username = input?.username === undefined ? profile.username : normalizeUsername(input.username);
     const club = input?.club === undefined ? profile.club : normalizeText(input.club, "club");
     const role = input?.role === undefined
       ? normalizeRole(target.customClaims?.role || profile.role || "spieler")

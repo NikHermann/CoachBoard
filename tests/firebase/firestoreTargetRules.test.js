@@ -106,15 +106,39 @@ test("Falscher Claim erteilt keine Trainer- oder Adminrechte", async () => {
 
 test("Eigenes Profil erlaubt nur Benutzername und Verein", async () => {
   const db = harness.testEnv.authenticatedContext(seeded.modernUid, { role: "spieler" }).firestore();
-  await assertSucceeds(updateDoc(doc(db, "users", seeded.modernUid), { username: "synthetic-renamed" }));
+  await assertSucceeds(updateDoc(doc(db, "users", seeded.modernUid), { username: "Thierry Henry" }));
+  await assertSucceeds(updateDoc(doc(db, "users", seeded.modernUid), { username: "Jürgen Łukasz" }));
   await assertSucceeds(updateDoc(doc(db, "users", seeded.modernUid), { club: "Synthetic United" }));
   await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { email: "changed@example.invalid" }));
   await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { uid: "changed-uid" }));
   await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { role: "admin" }));
   await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { password: "synthetic-denied-value" }));
   await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { username: "" }));
+  await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { username: "   " }));
+  await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { username: " Thierry Henry" }));
+  await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { username: "Thierry  Henry" }));
+  await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { username: "Thierry\tHenry" }));
+  await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { username: "x".repeat(81) }));
   await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { username: 42 }));
   await assertFails(updateDoc(doc(db, "users", seeded.modernUid), { club: "x".repeat(121) }));
+});
+
+test("Historische Benutzernamen bleiben bei Änderungen anderer Profilfelder unverändert", async () => {
+  const uid = "synthetic-existing-username";
+  const legacyUsername = "  Historischer   Name  ";
+  await harness.testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "users", uid), {
+      uid,
+      email: "existing.username@example.invalid",
+      username: legacyUsername,
+      club: "Synthetic FC",
+      role: "spieler"
+    });
+  });
+
+  const db = harness.testEnv.authenticatedContext(uid, { role: "spieler" }).firestore();
+  await assertSucceeds(updateDoc(doc(db, "users", uid), { club: "Synthetic United" }));
+  assert.equal((await getDoc(doc(db, "users", uid))).data().username, legacyUsername);
 });
 
 test("Eigenes kompaktes Raster-Profilbild kann gespeichert, geändert und entfernt werden", async () => {
@@ -176,7 +200,7 @@ test("Claimloser neuer Benutzer erstellt ausschließlich sein eigenes Spielerpro
   await assertSucceeds(setDoc(doc(db, "users", uid), {
     uid,
     email,
-    username: "synthetic-new-player",
+    username: "Anna Maria",
     club: "Synthetic FC",
     role: "spieler"
   }));
@@ -188,6 +212,18 @@ test("Claimloser neuer Benutzer erstellt ausschließlich sein eigenes Spielerpro
     role: "spieler"
   }));
   await assertSucceeds(getDoc(doc(db, "users", uid)));
+});
+
+test("Selbstregistrierung verlangt einen bereits normalisierten Benutzernamen", async () => {
+  const uid = "synthetic-username-normalization";
+  const email = "username.normalization@example.invalid";
+  const db = harness.testEnv.authenticatedContext(uid, { email }).firestore();
+  const profile = { uid, email, club: "Synthetic FC", role: "spieler" };
+
+  await assertSucceeds(setDoc(doc(db, "users", uid), { ...profile, username: "Max Mustermann" }));
+  await assertFails(updateDoc(doc(db, "users", uid), { username: " Max Mustermann " }));
+  await assertFails(updateDoc(doc(db, "users", uid), { username: "Max  Mustermann" }));
+  await assertFails(updateDoc(doc(db, "users", uid), { username: "   " }));
 });
 
 test("Selbstregistrierung kann weder privilegierte Rollen noch geschützte Felder setzen", async () => {
@@ -244,6 +280,58 @@ test("Unbestätigte Konten dürfen weder Trainings noch Übungen lesen oder schr
     created_by_user_id: "unverified-user"
   }));
   await assertFails(setDoc(doc(db, "exercises", "unverified-exercise"), { title: "Denied" }));
+});
+
+test("Serverseitiger Bestandsschutz erlaubt unverifizierten Bestandsrollen den vorgesehenen Zugriff", async () => {
+  const playerDb = harness.testEnv.authenticatedContext("legacy-player", {
+    email_verified: false,
+    legacy_verified: true,
+    role: "spieler"
+  }).firestore();
+  const trainerDb = harness.testEnv.authenticatedContext(seeded.migratedUid, {
+    email_verified: false,
+    legacy_verified: true,
+    role: "trainer",
+    profile_id: SYNTHETIC_DOCUMENT_IDS.migrated
+  }).firestore();
+  const adminDb = harness.testEnv.authenticatedContext("legacy-admin", {
+    email_verified: false,
+    legacy_verified: true,
+    role: "admin"
+  }).firestore();
+
+  await assertSucceeds(getDocs(collection(playerDb, "trainings")));
+  await assertSucceeds(setDoc(doc(trainerDb, "trainings", "legacy-protected-owned"), {
+    title: "Legacy protected",
+    created_by_auth_uid: seeded.migratedUid,
+    created_by_user_id: SYNTHETIC_DOCUMENT_IDS.migrated
+  }));
+  await assertSucceeds(updateDoc(doc(trainerDb, "trainings", "legacy-protected-owned"), { title: "Updated" }));
+  await assertSucceeds(deleteDoc(doc(trainerDb, "trainings", "legacy-protected-owned")));
+  await assertSucceeds(setDoc(doc(adminDb, "exercises", "legacy-admin-exercise"), { title: "Admin" }));
+});
+
+test("Firestore-Profilfelder und falsche Bestandsschutzwerte verleihen keinen Zugriff", async () => {
+  const uid = "forged-legacy-user";
+  await harness.testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "users", uid), {
+      uid,
+      email: "forged@example.invalid",
+      username: "forged",
+      club: "Synthetic FC",
+      role: "admin",
+      legacy_verified: true
+    });
+  });
+  for (const claims of [
+    { email_verified: false, role: "admin" },
+    { email_verified: false, legacy_verified: "true", role: "admin" },
+    { email_verified: false, legacy_verified: false, role: "admin" }
+  ]) {
+    const db = harness.testEnv.authenticatedContext(uid, claims).firestore();
+    await assertFails(getDocs(collection(db, "trainings")));
+    await assertFails(setDoc(doc(db, "exercises", `forged-${String(claims.legacy_verified)}`), { title: "Denied" }));
+  }
 });
 
 test("Unbestätigte Selbstregistrierung darf nur das eigene Spielerprofil fortsetzen", async () => {

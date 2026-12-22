@@ -21,6 +21,7 @@ import {
 import { isLocalAuthTestMode } from "./localAuthTestMode.js";
 import { isProductionAuthMode } from "./productionAuthMode.js";
 import { isValidAvatarData, prepareAvatarData } from "./avatarUtils.js";
+import { getUsernameValidationError, normalizeUsername } from "./usernameValidation.js";
 
 const isSecureAuthMode = isLocalAuthTestMode || isProductionAuthMode;
 
@@ -419,20 +420,6 @@ function getInitials(name) {
   if (parts.length === 1) return parts[0].slice(0, 1).toUpperCase();
 
   return `${parts[0][0] || ""}${parts[1][0] || ""}`.toUpperCase();
-}
-
-function getUsernameValidationError(username) {
-  const value = String(username || "").trim();
-
-  if (!value) {
-    return "Der Benutzername darf nicht leer sein.";
-  }
-
-  if (/\s/.test(value)) {
-    return "Der Benutzername darf keine Leerzeichen enthalten.";
-  }
-
-  return "";
 }
 
 function getPasswordValidationError(password) {
@@ -2975,7 +2962,7 @@ function bindEvents() {
       if (registrationInProgress) return;
 
       const formData = new FormData(registerForm);
-      const username = String(formData.get("username") || "").trim();
+      const username = normalizeUsername(formData.get("username"));
       const email = String(formData.get("email") || "").trim().toLowerCase();
       const password = String(formData.get("password") || "");
       const confirmation = String(formData.get("password_confirmation") || "");
@@ -3023,7 +3010,7 @@ function bindEvents() {
     }
 
     const formData = new FormData(registerForm);
-    const username = String(formData.get("username") || "").trim();
+    const username = normalizeUsername(formData.get("username"));
     const club = String(formData.get("club") || "").trim();
     const password = String(formData.get("password") || "").trim();
 
@@ -3068,7 +3055,7 @@ function bindEvents() {
       return;
     }
 
-    const newUsername = String(usernameEditInput.value || "").trim();
+    const newUsername = normalizeUsername(usernameEditInput.value);
 
     const usernameError = getUsernameValidationError(newUsername);
     if (usernameError) {
@@ -3186,7 +3173,7 @@ function bindEvents() {
       }
 
       const formData = new FormData(adminCreateUserForm);
-      const username = String(formData.get("username") || "").trim();
+      const username = normalizeUsername(formData.get("username"));
       const email = String(formData.get("email") || "").trim().toLowerCase();
       const club = String(formData.get("club") || "").trim();
       const role = String(formData.get("role") || "").trim();
@@ -3241,7 +3228,7 @@ function bindEvents() {
       }
 
       const formData = new FormData(userManagementCreateForm);
-      const username = String(formData.get("username") || "").trim();
+      const username = normalizeUsername(formData.get("username"));
       const email = String(formData.get("email") || "").trim().toLowerCase();
       const club = String(formData.get("club") || "").trim();
       const role = normalizeRole(formData.get("role"));

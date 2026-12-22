@@ -8,12 +8,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function hasVerifiedEmail() {
-      return signedIn() && request.auth.token.email_verified == true;
+    function hasTrustedAccess() {
+      return signedIn()
+        && (request.auth.token.email_verified == true
+          || request.auth.token.get("legacy_verified", false) == true);
     }
 
     function hasRole(role) {
-      return hasVerifiedEmail() && request.auth.token.get("role", "") == role;
+      return hasTrustedAccess() && request.auth.token.get("role", "") == role;
     }
 
     function isAdmin() {
@@ -39,7 +41,7 @@ service cloud.firestore {
     }
 
     function ownsProfile(userId) {
-      return hasVerifiedEmail()
+      return hasTrustedAccess()
         && "uid" in resource.data
         && request.auth.uid == resource.data.uid;
     }
@@ -49,6 +51,17 @@ service cloud.firestore {
         && "uid" in resource.data
         && request.auth.uid == resource.data.uid
         && hasNoStoredPassword(resource.data);
+    }
+
+    function validUsername(data) {
+      return data.username is string
+        && data.username.size() > 0
+        && data.username.size() <= 80;
+    }
+
+    function validNormalizedUsername(data) {
+      return validUsername(data)
+        && data.username.matches('^[^\\s]+( [^\\s]+)*$');
     }
 
     function validEditableProfileFields() {
@@ -85,6 +98,7 @@ service cloud.firestore {
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.role == "spieler"
         && hasNoStoredPassword(request.resource.data)
+        && validNormalizedUsername(request.resource.data)
         && validEditableProfileFields()
         && validOptionalAvatar(request.resource.data);
     }
@@ -95,6 +109,8 @@ service cloud.firestore {
         && hasNoStoredPassword(request.resource.data)
         && validEditableProfileFields()
         && validOptionalAvatar(request.resource.data)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(["username"])
+          || validNormalizedUsername(request.resource.data))
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.role == resource.data.role
         && request.resource.data.email == resource.data.email
@@ -121,7 +137,7 @@ service cloud.firestore {
     }
 
     match /trainings/{trainingId} {
-      allow read: if hasVerifiedEmail();
+      allow read: if hasTrustedAccess();
       allow create: if canCreateTraining()
         && request.resource.data.created_by_auth_uid == request.auth.uid
         && request.resource.data.created_by_user_id == authProfileId()
@@ -153,7 +169,7 @@ service cloud.firestore {
     }
 
     match /exercises/{exerciseId} {
-      allow read: if hasVerifiedEmail();
+      allow read: if hasTrustedAccess();
       allow write: if isAdmin() || isTrainer();
     }
 

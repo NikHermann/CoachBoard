@@ -12,6 +12,7 @@ import { createAuthAccount } from "./authService.js";
 import { isLocalAuthTestMode } from "./localAuthTestMode.js";
 import { isProductionAuthMode } from "./productionAuthMode.js";
 import { isValidAvatarData } from "./avatarUtils.js";
+import { getUsernameValidationError, normalizeUsername } from "./usernameValidation.js";
 
 const isSecureAuthMode = isLocalAuthTestMode || isProductionAuthMode;
 
@@ -22,20 +23,6 @@ function normalizeRole(role) {
   if (value === "admin") return "admin";
   if (value === "trainer") return "trainer";
   return "spieler";
-}
-
-function getUsernameValidationError(username) {
-  const value = String(username || "").trim();
-
-  if (!value) {
-    return "Der Benutzername darf nicht leer sein.";
-  }
-
-  if (/\s/.test(value)) {
-    return "Der Benutzername darf keine Leerzeichen enthalten.";
-  }
-
-  return "";
 }
 
 function getPasswordValidationError(password) {
@@ -100,7 +87,7 @@ export async function fetchUsers() {
 
 export async function createUser(reloadUsers, userData = null) {
   if (userData && typeof userData === "object") {
-    const username = String(userData.username || "").trim();
+    const username = normalizeUsername(userData.username);
     const email = String(userData.email || "").trim().toLowerCase();
     const club = String(userData.club || "").trim();
     const role = normalizeRole(userData.role);
@@ -164,7 +151,7 @@ export async function createUser(reloadUsers, userData = null) {
     }
   }
 
-  const username = String(prompt("Benutzername:") || "").trim();
+  const username = normalizeUsername(prompt("Benutzername:"));
   if (!username) return null;
 
   const email = String(prompt("E-Mail-Adresse:") || "").trim().toLowerCase();
@@ -233,7 +220,7 @@ export async function updateUserProfile(userId, updates, reloadUsers) {
   }
 
   const username = updates?.username !== undefined
-      ? String(updates.username || "").trim()
+      ? normalizeUsername(updates.username)
       : undefined;
   const club = updates?.club !== undefined
       ? String(updates.club || "").trim()

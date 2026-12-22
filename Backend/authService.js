@@ -18,6 +18,7 @@ import {
   getAuth
 } from "firebase/auth";
 import { doc, getDoc, setDoc } from "firebase/firestore";
+import { getUsernameValidationError, normalizeUsername } from "./usernameValidation.js";
 
 // Beobachtet, ob sich der Login-Zustand ändert
 export function observeAuth(callback) {
@@ -57,7 +58,9 @@ export async function validateVerifiedEmail(user = auth.currentUser) {
   try {
     await reload(user);
     const token = await getIdTokenResult(user, true);
-    return user.emailVerified === true && token.claims?.email_verified === true;
+    const emailIsVerified = user.emailVerified === true && token.claims?.email_verified === true;
+    const hasLegacyProtection = token.claims?.legacy_verified === true;
+    return emailIsVerified || hasLegacyProtection;
   } catch (error) {
     throw markFirebasePhase(error, "email-verification-check");
   }
@@ -108,6 +111,12 @@ export async function createAuthAccount(email, password) {
 // eigenes, streng begrenztes Spielerprofil.
 export async function registerPlayerAccount(username, email, password, club = "TSV Ottensheim") {
   try {
+    const normalizedUsername = normalizeUsername(username);
+    const usernameError = getUsernameValidationError(normalizedUsername);
+    if (usernameError) {
+      throw Object.assign(new Error(usernameError), { code: "registration/invalid-username" });
+    }
+
     let credential;
     try {
       credential = await createUserWithEmailAndPassword(auth, email, password);
@@ -131,7 +140,7 @@ export async function registerPlayerAccount(username, email, password, club = "T
       });
     }
 
-    await updateProfile(user, { displayName: username });
+    await updateProfile(user, { displayName: normalizedUsername });
     const profileRef = doc(db, "users", user.uid);
     const existing = await getDoc(profileRef);
     if (existing.exists()) {
@@ -147,7 +156,7 @@ export async function registerPlayerAccount(username, email, password, club = "T
       await setDoc(profileRef, {
         uid: user.uid,
         email: authenticatedEmail,
-        username: String(username || "").trim(),
+        username: normalizedUsername,
         club: String(club || "").trim(),
         role: "spieler"
       });

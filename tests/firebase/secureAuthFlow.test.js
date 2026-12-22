@@ -56,7 +56,8 @@ function createEmulatorFlow(states, profileIdOverride = null) {
     validateEmailVerification: async (user) => {
       await reload(user);
       const token = await getIdTokenResult(user, true);
-      return user.emailVerified === true && token.claims.email_verified === true;
+      return (user.emailVerified === true && token.claims.email_verified === true)
+        || token.claims.legacy_verified === true;
     },
     readTokenClaims: async (user) => {
       const result = await getIdTokenResult(user);

@@ -72,6 +72,7 @@
                   name="username"
                   placeholder="z.B. Stephan Haiden"
                   autocomplete="username"
+                  maxlength="80"
                   required
           />
         </label>
@@ -721,7 +722,7 @@
           <form id="user-management-create-form" class="form-grid admin-form">
             <label class="field">
               <span class="field__label">Benutzername</span>
-              <input class="field__control" type="text" name="username" placeholder="Name" required />
+              <input class="field__control" type="text" name="username" placeholder="Name" maxlength="80" required />
             </label>
 
             <label class="field">
@@ -875,7 +876,7 @@
           <form id="admin-create-user-form" class="form-grid admin-form">
             <label class="field">
               <span class="field__label">Benutzername</span>
-              <input class="field__control" type="text" name="username" placeholder="Name" required />
+              <input class="field__control" type="text" name="username" placeholder="Name" maxlength="80" required />
             </label>
 
             <label class="field">
@@ -1076,6 +1077,7 @@
                       class="field__control"
                       type="text"
                       placeholder="Benutzername eingeben"
+                      maxlength="80"
                       required
               />
             </label>

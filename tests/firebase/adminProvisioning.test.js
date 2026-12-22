@@ -497,6 +497,37 @@ test("Admin listet, bearbeitet, sperrt und reaktiviert bestehende Benutzer serve
   assert.equal((await service.reactivateUser(caller, uid)).disabled, false);
 });
 
+test("Admin-Provisioning normalisiert Benutzernamen mit Leerzeichen konsistent", async () => {
+  const created = await service.createUser(caller, {
+    email: "spaced.admin-created@example.invalid",
+    username: "  Thierry   Henry  ",
+    club: "Synthetic FC",
+    role: "spieler"
+  });
+  assert.equal(created.username, "Thierry Henry");
+  assert.equal(
+    (await adminSdk.firestore.collection("users").doc(created.profileId).get()).data().username,
+    "Thierry Henry"
+  );
+
+  const updated = await service.updateUser(caller, {
+    uid: created.uid,
+    username: "  Jürgen   Müller  "
+  });
+  assert.equal(updated.username, "Jürgen Müller");
+});
+
+test("Admin-Provisioning lehnt leere und zu lange Benutzernamen ab", async () => {
+  for (const [index, username] of ["   ", "x".repeat(81)].entries()) {
+    await assert.rejects(() => service.createUser(caller, {
+      email: `invalid.username.${index}@example.invalid`,
+      username,
+      club: "Synthetic FC",
+      role: "spieler"
+    }), { code: "invalid-profile-data" });
+  }
+});
+
 test("kontrolliertes Löschen schützt Selbstkonto und bestehende Trainingsreferenzen", async () => {
   const referencedUid = await createPasswordAccount("referenced.user@example.invalid", "trainer");
   await adminSdk.firestore.collection("trainings").doc("managed-reference").set({
