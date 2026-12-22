@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>E-Mail-Link – TSV Ottensheim</title>
+  <link rel="icon" href="./tsv-logo.png" />
+  <link rel="stylesheet" href="./app.css" />
+  <link rel="stylesheet" href="./emailAction.css" />
+  <script type="module" src="./emailAction.js"></script>
+</head>
+<body>
+  <main class="auth-screen email-action">
+    <section class="auth-card" aria-labelledby="action-title">
+      <header class="auth-brand">
+        <img class="sidebar__brand-logo" src="./tsv-logo.png" alt="" width="64" height="64" />
+        <div>
+          <h1>TSV Ottensheim</h1>
+          <p>Trainingsdatenbank</p>
+        </div>
+      </header>
+
+      <div id="action-state" role="status" aria-live="polite" aria-atomic="true">
+        <svg class="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path class="action-check" d="m5 12 4.5 4.5L19 7" />
+          <path class="action-warning" d="M12 6v7m0 4v.2" />
+        </svg>
+        <h2 id="action-title">E-Mail-Link prüfen</h2>
+        <p id="action-description" class="auth-note">Bitte warte einen Moment.</p>
+      </div>
+      <noscript>Bitte aktiviere JavaScript und öffne den Link in deiner E-Mail erneut.</noscript>
+
+      <button id="confirm-email" class="btn btn--primary btn--full btn--large" type="button" hidden>
+        E-Mail-Adresse bestätigen
+      </button>
+
+      <form id="reset-form" class="auth-form" method="post" novalidate hidden>
+        <label class="field">
+          <span class="field__label">Neues Passwort</span>
+          <input class="field__control" id="new-password" type="password" autocomplete="new-password"
+                 placeholder="Neues Passwort eingeben" minlength="8" required
+                 aria-describedby="password-hint password-error" />
+        </label>
+        <p class="auth-note" id="password-hint">
+          Verwende mindestens 8 Zeichen. Kombiniere Großbuchstaben, Zahlen und
+          Sonderzeichen. Zwei der drei Zeichenarten genügen.
+        </p>
+        <label class="field">
+          <span class="field__label">Passwort bestätigen</span>
+          <input class="field__control" id="repeat-password" type="password" autocomplete="new-password"
+                 placeholder="Passwort erneut eingeben" required aria-describedby="password-error" />
+        </label>
+        <p id="password-error" class="auth-note" role="alert" hidden></p>
+        <button id="save-password" class="btn btn--primary btn--full btn--large" type="submit">
+          Passwort speichern
+        </button>
+      </form>
+
+      <a id="action-login" class="btn btn--primary btn--full btn--large"
+         href="https://tsv-trainingsplatz.at/" rel="noreferrer" hidden>Zur Anmeldung</a>
+    </section>
+  </main>
+</body>
+</html>
