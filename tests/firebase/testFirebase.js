@@ -4,6 +4,8 @@ import {
   getAuth,
   connectAuthEmulator,
   createUserWithEmailAndPassword,
+  applyActionCode,
+  sendEmailVerification,
   signOut
 } from "firebase/auth";
 import {
@@ -87,8 +89,32 @@ export async function resetSyntheticState(harness) {
 async function createAuthUser(auth, account) {
   const credential = await createUserWithEmailAndPassword(auth, account.email, account.password);
   const uid = credential.user.uid;
+  await sendEmailVerification(credential.user);
+  const actionCode = await getLatestEmailVerificationCode(account.email);
+  await applyActionCode(auth, actionCode);
   await signOut(auth);
   return uid;
+}
+
+export async function getEmailActionCodes() {
+  const response = await fetch(
+    `http://${AUTH_EMULATOR_HOST}/emulator/v1/projects/${PROJECT_ID}/oobCodes`
+  );
+  if (!response.ok) {
+    throw new Error(`E-Mail-Aktionscodes konnten nicht gelesen werden: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function getLatestEmailVerificationCode(email) {
+  const payload = await getEmailActionCodes();
+  const entry = [...(payload.oobCodes || [])].reverse().find((item) =>
+    item.email === email && item.requestType === "VERIFY_EMAIL"
+  );
+  if (!entry?.oobCode) {
+    throw new Error(`Kein Bestätigungscode für ${email} gefunden.`);
+  }
+  return entry.oobCode;
 }
 
 export async function seedSyntheticState(harness) {

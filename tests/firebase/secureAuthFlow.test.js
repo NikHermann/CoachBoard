@@ -4,6 +4,7 @@ import {
   createUserWithEmailAndPassword,
   getIdTokenResult,
   onAuthStateChanged,
+  reload,
   signInWithEmailAndPassword,
   signOut
 } from "firebase/auth";
@@ -52,6 +53,12 @@ function createEmulatorFlow(states, profileIdOverride = null) {
     loginWithEmailPassword: (email, password) => signInWithEmailAndPassword(harness.auth, email, password),
     observeAuthState: (callback) => onAuthStateChanged(harness.auth, callback),
     logoutFromAuth: () => signOut(harness.auth),
+    validateEmailVerification: async (user) => {
+      await reload(user);
+      const token = await getIdTokenResult(user, true);
+      return (user.emailVerified === true && token.claims.email_verified === true)
+        || token.claims.legacy_verified === true;
+    },
     readTokenClaims: async (user) => {
       const result = await getIdTokenResult(user);
       return profileIdOverride ? { ...result.claims, profile_id: profileIdOverride } : result.claims;
@@ -90,6 +97,7 @@ function createControlledFlow({
       observer?.(null);
     },
     validateAuthSession,
+    validateEmailVerification: async () => true,
     readTokenClaims: async () => claims,
     readProfile: async () => profile,
     onStateChange: (state) => states.push(state)
@@ -134,7 +142,7 @@ test("E-Mail-Login authentifiziert modern und lädt erst danach gezielt das eige
   flow.dispose();
 });
 
-test("Registrierung erstellt ein claimloses Spielerprofil und öffnet sofort den geschützten Zugang", async () => {
+test("Registrierung erstellt nur das Auth-Konto und lässt den Zugang bis zur Bestätigung geschlossen", async () => {
   const states = [];
   const flow = createEmulatorFlow(states);
   flow.start();
@@ -143,24 +151,45 @@ test("Registrierung erstellt ein claimloses Spielerprofil und öffnet sofort den
 
   const registration = await flow.registerWithProfile(async () => {
     const credential = await createUserWithEmailAndPassword(harness.auth, email, password);
-    const db = harness.testEnv.authenticatedContext(credential.user.uid, { email }).firestore();
-    await setDoc(doc(db, "users", credential.user.uid), {
-      uid: credential.user.uid,
-      email,
-      username: "immediate-player",
-      club: "TSV Ottensheim",
-      role: "spieler"
-    });
-    return { uid: credential.user.uid, user: credential.user, role: "spieler" };
+    return { uid: credential.user.uid, user: credential.user };
   });
 
-  const authenticated = await waitForState(states, (state) => state.status === "authenticated");
   const token = await getIdTokenResult(registration.user);
   assert.equal(Object.hasOwn(token.claims, "role"), false);
-  assert.equal(authenticated.role, "spieler");
-  assert.equal(authenticated.profile.uid, registration.uid);
-  assert.equal(authenticated.profile.username, "immediate-player");
+  assert.equal(token.claims.email_verified, false);
+  assert.equal(states.some((state) => state.status === "authenticated"), false);
+  assert.equal(flow.getState().status, "signed-out");
   flow.dispose();
+});
+
+test("Anmeldung bleibt vor der E-Mail-Bestätigung ohne Profil- und Trainingszugriff", async () => {
+  const email = "unverified.player@example.invalid";
+  const password = "Unverified!Player2026";
+  const credential = await createUserWithEmailAndPassword(harness.auth, email, password);
+  await signOut(harness.auth);
+  let profileReads = 0;
+  const states = [];
+  const controlled = createSecureAuthFlow({
+    loginWithEmailPassword: () => signInWithEmailAndPassword(harness.auth, email, password),
+    observeAuthState: (callback) => onAuthStateChanged(harness.auth, callback),
+    logoutFromAuth: () => signOut(harness.auth),
+    validateEmailVerification: async (user) => {
+      await reload(user);
+      return user.emailVerified;
+    },
+    readTokenClaims: async () => ({}),
+    readProfile: async () => { profileReads += 1; return null; },
+    onStateChange: (state) => states.push(state)
+  });
+  controlled.start();
+  await controlled.loginWithEmail(email, password);
+  const rejected = await waitForState(states, (state) => state.error?.code === "email-not-verified");
+  assert.match(rejected.error.message, /bestätige zuerst/i);
+  await waitForState(states, (state) => state.status === "signed-out");
+  assert.equal(profileReads, 0);
+  assert.equal(controlled.getState().status, "signed-out");
+  controlled.dispose();
+  assert.ok(credential.user.uid);
 });
 
 test("Fehlgeschlagene Profilerstellung öffnet keinen geschützten Zugang", async () => {
@@ -294,6 +323,7 @@ test("Token-Refresh-Callback derselben UID überschreibt den profile_id-Abruf ni
     },
     logoutFromAuth: async () => {},
     validateAuthSession: async () => true,
+    validateEmailVerification: async () => true,
     readTokenClaims: async (currentUser, forceRefresh) => {
       tokenReads += 1;
       assert.equal(currentUser.uid, user.uid);
@@ -336,6 +366,7 @@ test("Späterer Callback ohne Claim ersetzt eine verifizierte Profilzuordnung ni
       return () => { observer = null; };
     },
     logoutFromAuth: async () => {},
+    validateEmailVerification: async () => true,
     readTokenClaims: async () => (++tokenRead === 1 ? { profile_id: profileId } : {}),
     readProfile: async (requestedId, currentUser, claims, lookup) => {
       lookups.push({ requestedId, ...lookup });
@@ -462,7 +493,7 @@ test("Serverseitige Trainer- und Admin-Claims bestimmen die Rolle, nicht das Pro
 });
 
 test("Fehlender oder falscher Rollen-Claim wird auf minimale Spielerrolle reduziert", async () => {
-  for (const claims of [{}, { role: "administrator" }]) {
+  for (const claims of [{}, { role: "administrator" }, { role: " ADMIN " }, { role: "Trainer" }]) {
     const user = { uid: `claim-user-${Object.keys(claims).length}`, email: "claim@example.invalid" };
     const controlled = createControlledFlow({
       user,
@@ -474,6 +505,21 @@ test("Fehlender oder falscher Rollen-Claim wird auf minimale Spielerrolle reduzi
     await controlled.flow.loginWithEmail(user.email, "synthetic-password");
     await waitForState(controlled.states, (state) => state.status === "authenticated");
     assert.equal(controlled.flow.getState().role, "spieler");
+    controlled.flow.dispose();
+  }
+});
+
+test("Ungültige profile_id bewirkt keinen stillen Zugriff über eine andere Dokument-ID", async () => {
+  for (const profile_id of ["", " profil ", "fremd/profil", 42, null]) {
+    const user = { uid: "profil", email: "profil@example.invalid" };
+    const controlled = createControlledFlow({
+      user, claims: { role: "admin", profile_id }, profile: { uid: user.uid }
+    });
+    controlled.flow.start();
+    controlled.emit(null);
+    await controlled.flow.loginWithEmail(user.email, "synthetic-password");
+    await waitForState(controlled.states, (state) => state.error?.code === "invalid-profile-id");
+    assert.equal(controlled.states.some((state) => state.status === "authenticated"), false);
     controlled.flow.dispose();
   }
 });

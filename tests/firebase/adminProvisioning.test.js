@@ -2,8 +2,10 @@ import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import {
+  applyActionCode,
   createUserWithEmailAndPassword,
   getIdTokenResult,
+  sendEmailVerification,
   signInWithEmailAndPassword,
   signOut
 } from "firebase/auth";
@@ -11,6 +13,7 @@ import { doc, getDoc } from "firebase/firestore";
 import { installLocalNetworkGuard } from "./emulatorSafety.js";
 import {
   createFirebaseTestHarness,
+  getLatestEmailVerificationCode,
   resetSyntheticState
 } from "./testFirebase.js";
 
@@ -111,12 +114,15 @@ test("berechtigter Administrator erstellt deaktiviert-gesichert ein vollständig
   assert.equal(Object.hasOwn(profile.data(), "password"), false);
 });
 
-test("Selbstregistrierung wird ohne E-Mail-Verifikation erst nach bestätigter Spark-Admin-Freigabe nutzbar", async () => {
+test("Trainerfreigabe bleibt erst nach echter Firebase-E-Mail-Bestätigung nutzbar", async () => {
   const registration = await createUserWithEmailAndPassword(
     harness.auth,
     "pending.registration@example.invalid",
     SYNTHETIC_PASSWORD
   );
+  await sendEmailVerification(registration.user);
+  const verificationCode = await getLatestEmailVerificationCode("pending.registration@example.invalid");
+  await applyActionCode(harness.auth, verificationCode);
   const pending = await adminSdk.auth.getUser(registration.user.uid);
   await signOut(harness.auth);
 
@@ -140,7 +146,7 @@ test("Selbstregistrierung wird ohne E-Mail-Verifikation erst nach bestätigter S
 
   assert.equal(approved.role, "trainer");
   const approvedAuthUser = await adminSdk.auth.getUser(pending.uid);
-  assert.equal(approvedAuthUser.emailVerified, false);
+  assert.equal(approvedAuthUser.emailVerified, true);
   assert.deepEqual(approvedAuthUser.customClaims, { role: "trainer" });
   const profile = await adminSdk.firestore.collection("users").doc(pending.uid).get();
   assert.equal(profile.data().uid, pending.uid);
@@ -489,6 +495,37 @@ test("Admin listet, bearbeitet, sperrt und reaktiviert bestehende Benutzer serve
 
   assert.equal((await service.disableUser(caller, uid)).disabled, true);
   assert.equal((await service.reactivateUser(caller, uid)).disabled, false);
+});
+
+test("Admin-Provisioning normalisiert Benutzernamen mit Leerzeichen konsistent", async () => {
+  const created = await service.createUser(caller, {
+    email: "spaced.admin-created@example.invalid",
+    username: "  Thierry   Henry  ",
+    club: "Synthetic FC",
+    role: "spieler"
+  });
+  assert.equal(created.username, "Thierry Henry");
+  assert.equal(
+    (await adminSdk.firestore.collection("users").doc(created.profileId).get()).data().username,
+    "Thierry Henry"
+  );
+
+  const updated = await service.updateUser(caller, {
+    uid: created.uid,
+    username: "  Jürgen   Müller  "
+  });
+  assert.equal(updated.username, "Jürgen Müller");
+});
+
+test("Admin-Provisioning lehnt leere und zu lange Benutzernamen ab", async () => {
+  for (const [index, username] of ["   ", "x".repeat(81)].entries()) {
+    await assert.rejects(() => service.createUser(caller, {
+      email: `invalid.username.${index}@example.invalid`,
+      username,
+      club: "Synthetic FC",
+      role: "spieler"
+    }), { code: "invalid-profile-data" });
+  }
 });
 
 test("kontrolliertes Löschen schützt Selbstkonto und bestehende Trainingsreferenzen", async () => {
